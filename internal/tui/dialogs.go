@@ -23,11 +23,13 @@ const (
 	dialogAddSave
 	dialogAddName
 	dialogInstall
+	dialogTargets
 	dialogAccount
 	dialogCleanup
 	dialogRemove
 	dialogMetersOn
 	dialogHelp
+	dialogSignIn
 )
 
 type dialogChoice struct {
@@ -35,6 +37,7 @@ type dialogChoice struct {
 	label       string
 	toolIconKey string // non-empty for provider tool picker choices
 	destructive bool
+	disabled    bool // shown dimmed; choosing it explains why
 }
 
 type dialogHit struct {
@@ -64,6 +67,23 @@ type dialogState struct {
 	// then continues what the user was doing once the install succeeds.
 	then  func(Model) (Model, tea.Cmd)
 	files []string // old token files listed for deletion
+
+	// The Antigravity target checklist.
+	targets    []provider.Target
+	checked    []bool
+	title      string
+	pick       func(Model, []string) (Model, tea.Cmd)
+	needTarget bool // Enter was pressed with nothing checked
+	// targetNotice explains why a disabled target can't be picked.
+	targetNotice string
+
+	// The Google sign-in dialog.
+	authStep    provider.AuthStep
+	signInPhase signInPhase
+	authURL     string
+	authOpened  bool // the browser opened by itself
+	showAuthURL bool
+	needCode    bool // Enter was pressed with no code
 }
 
 func (d *dialogState) close() {
@@ -71,7 +91,7 @@ func (d *dialogState) close() {
 }
 
 // removingInUse reports whether removing the account affects the live login.
-// Removing a sign-in provider's account only forgets its name.
+// Removing an Antigravity account removes its saved copy without signing out.
 func (d dialogState) removingInUse() bool {
 	if _, ok := d.provider.(provider.SignInProvider); ok {
 		return false
@@ -106,7 +126,7 @@ func (m Model) dialogChoices() []dialogChoice {
 	case dialogAddName:
 		return []dialogChoice{
 			{id: "signin", label: "Sign in with Google"},
-			{id: "save", label: "Already signed in: only save the name"},
+			{id: "save", label: "Already signed in: save the live login"},
 		}
 
 	case dialogInstall:
@@ -114,6 +134,17 @@ func (m Model) dialogChoices() []dialogChoice {
 			{id: "install", label: "Install"},
 			{id: "cancel", label: "Cancel"},
 		}
+
+	case dialogTargets:
+		out := make([]dialogChoice, len(m.dlg.targets))
+		for i, t := range m.dlg.targets {
+			box := "[ ]"
+			if i < len(m.dlg.checked) && m.dlg.checked[i] {
+				box = "[x]"
+			}
+			out[i] = dialogChoice{id: "target:" + t.ID, label: fmt.Sprintf("%s %-22s %s", box, t.Name, t.Note), disabled: t.Unavailable != ""}
+		}
+		return out
 
 	case dialogAccount:
 		return []dialogChoice{
@@ -176,6 +207,12 @@ func (m Model) dialogChoices() []dialogChoice {
 // and its outer bounding rectangle (within the screen below the header).
 func (m Model) buildDialog() (string, []dialogHit, dialogRect) {
 	innerW := 44
+	switch m.dlg.kind {
+	case dialogTargets:
+		innerW = 62
+	case dialogSignIn:
+		innerW = 56
+	}
 	maxBoxW := max(26, m.layout.termW-4)
 	if innerW+6 > maxBoxW {
 		innerW = max(20, maxBoxW-6)
@@ -322,7 +359,7 @@ func (m Model) buildDialog() (string, []dialogHit, dialogRect) {
 		}
 		lines = append(lines, m.theme.dialogTitle.Render(fmt.Sprintf("Add %s account", toolName)))
 		lines = append(lines, "")
-		addWrapped("Name the account. To sign in, open the link agy prints and paste the code back.", m.theme.text)
+		addWrapped("Name the account, then sign in with Google or save the login that is already live.", m.theme.text)
 		lines = append(lines, "")
 		lines = append(lines, m.theme.dim.Render("Name  ")+m.aliasInput.View())
 		if m.dlg.needName {
@@ -342,9 +379,9 @@ func (m Model) buildDialog() (string, []dialogHit, dialogRect) {
 		if !ok {
 			return "", nil, dialogRect{}
 		}
-		lines = append(lines, m.theme.dialogTitle.Render("Install agy?"))
+		lines = append(lines, m.theme.dialogTitle.Render("No Antigravity app found"))
 		lines = append(lines, "")
-		addWrapped("agy isn't installed. This runs Google's official installer, which may update your shell PATH:", m.theme.text)
+		addWrapped("Install the Antigravity CLI (agy) now? It also covers the Antigravity App. This runs Google's official installer, which may update your shell PATH:", m.theme.text)
 		lines = append(lines, "")
 		for _, ln := range wrapPlain(sp.InstallCommand(m.env), innerW-2) {
 			// The address is one long word; break it rather than widen the box.
@@ -353,8 +390,23 @@ func (m Model) buildDialog() (string, []dialogHit, dialogRect) {
 			}
 		}
 		lines = append(lines, "")
+		addWrapped("Using T3 Code? Install Antigravity in T3 Code's settings, then come back.", m.theme.dim)
+		lines = append(lines, "")
 		renderChoices(m.dialogChoices())
 		hintLine = renderHint(m.glyphs.keyEnter, "choose", "esc", "cancel")
+
+	case dialogTargets:
+		lines = append(lines, m.theme.dialogTitle.Render(fitCell(m.dlg.title, innerW, false)))
+		lines = append(lines, "")
+		renderChoices(m.dialogChoices())
+		if m.dlg.targetNotice != "" {
+			lines = append(lines, "")
+			addWrappedPrefix(m.glyphs.warn+" ", m.dlg.targetNotice, m.theme.warn)
+		} else if m.dlg.needTarget {
+			lines = append(lines, "")
+			addWrappedPrefix(m.glyphs.warn+" ", "Pick at least one.", m.theme.warn)
+		}
+		hintLine = renderHint("space", "toggle", m.glyphs.keyEnter, "confirm", "esc", "cancel")
 
 	case dialogAccount:
 		if m.dlg.account == nil {
@@ -362,9 +414,9 @@ func (m Model) buildDialog() (string, []dialogHit, dialogRect) {
 		}
 		acct := *m.dlg.account
 		lines = append(lines, m.theme.dialogTitle.Render(fitCell(acct.Email, innerW, false)))
-		lines = append(lines, m.theme.dim.Render(fitCell(fmt.Sprintf("Slot %d %s marked signed in", acct.Number, m.glyphs.sep), innerW, false)))
+		lines = append(lines, m.theme.dim.Render(fitCell(fmt.Sprintf("Slot %d %s live", acct.Number, m.glyphs.sep), innerW, false)))
 		lines = append(lines, "")
-		addWrapped("Sign out opens agy. Type /logout if you're still signed in, then /exit to come back.", m.theme.dim)
+		addWrapped("Signing out may cancel this login at Google, so its saved copy may stop working. For agy, type /logout then /exit.", m.theme.dim)
 		lines = append(lines, "")
 		renderChoices(m.dialogChoices())
 		hintLine = renderHint(m.glyphs.keyEnter, "choose", "esc", "cancel")
@@ -444,6 +496,68 @@ func (m Model) buildDialog() (string, []dialogHit, dialogRect) {
 		renderChoices(m.dialogChoices())
 		hintLine = renderHint(m.glyphs.keyEnter, "choose", "esc", "cancel")
 
+	case dialogSignIn:
+		step := m.dlg.authStep
+		name := step.Target.Name
+		if !step.Target.IsT3() {
+			name = "Antigravity"
+		}
+		title := "Sign in " + m.glyphs.sep + " " + name
+		if step.Total > 1 {
+			title += fmt.Sprintf(" (%d/%d)", step.Index, step.Total)
+		}
+		lines = append(lines, m.theme.dialogTitle.Render(fitCell(title, innerW, false)))
+		if step.Account != "" {
+			lines = append(lines, m.theme.dim.Render(fitCell(step.Account, innerW, false)))
+		}
+		lines = append(lines, "")
+		if m.auth != nil && len(m.auth.done) > 0 {
+			for _, d := range m.auth.done {
+				addWrappedPrefix(m.glyphs.done+" ", d, m.theme.good)
+			}
+			lines = append(lines, "")
+		}
+		spin := m.spinner.View()
+		if m.glyphs.noAnim {
+			spin = m.glyphs.spinStatic
+		}
+		showURL := func() {
+			if !m.dlg.showAuthURL || m.dlg.authURL == "" {
+				return
+			}
+			lines = append(lines, "")
+			for _, part := range strings.Split(ansi.Hardwrap(m.dlg.authURL, innerW, false), "\n") {
+				lines = append(lines, m.theme.dim.Render(part))
+			}
+		}
+		switch m.dlg.signInPhase {
+		case signInNeedCode:
+			if m.dlg.authOpened {
+				addWrapped("Browser opened. Paste the code below.", m.theme.text)
+			} else {
+				addWrapped("Open the link in your browser, then paste the code.", m.theme.text)
+			}
+			showURL()
+			lines = append(lines, "")
+			ci := m.codeInput
+			ci.Width = min(ci.Width, max(10, innerW-7))
+			lines = append(lines, m.theme.dim.Render("Code  ")+ci.View())
+			if m.dlg.needCode {
+				addWrappedPrefix(m.glyphs.warn+" ", "Paste the code first.", m.theme.warn)
+			}
+			hintLine = renderHint(m.glyphs.keyEnter, "submit", "ctrl+o", "open", "ctrl+l", "link", "esc", "cancel")
+		case signInSubmitting:
+			lines = append(lines, m.theme.text.Render(spin+" Signing in..."))
+			hintLine = renderHint("esc", "cancel")
+		case signInBrowser:
+			lines = append(lines, m.theme.text.Render(spin+" Finish sign-in in your browser..."))
+			showURL()
+			hintLine = renderHint("o", "open", "l", "link", "esc", "cancel")
+		default:
+			lines = append(lines, m.theme.text.Render(spin+" Starting sign-in..."))
+			hintLine = renderHint("esc", "cancel")
+		}
+
 	case dialogHelp:
 		lines = append(lines, m.theme.dialogTitle.Render("Keys"))
 		lines = append(lines, "")
@@ -513,6 +627,10 @@ func (m Model) buildDialog() (string, []dialogHit, dialogRect) {
 func (m Model) renderDialogChoice(c dialogChoice, innerW int, selected, hovered bool) string {
 	var st lipgloss.Style
 	switch {
+	case c.disabled && selected:
+		st = m.theme.dialogChoiceHover
+	case c.disabled:
+		st = m.theme.dim
 	case c.destructive && selected:
 		st = m.theme.dialogChoiceBadSel
 	case c.destructive && hovered:

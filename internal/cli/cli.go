@@ -18,27 +18,18 @@ import (
 
 const usageText = `usage: tori [command] [args]
 
-  tori [--ascii]            interactive picker (enter switch, a add, d remove, u meters)
-  tori list                 list accounts for every tool (--no-usage, --refresh, --json)
-  tori usage                show usage meters on/off per tool (Antigravity starts off)
-  tori usage on|off <c|x|g|all> [--yes]   turn meters on (shows a disclaimer first) or off
-  tori status               show the current account for each tool
-  tori switch               rotate Claude Code and Codex to their next account
-  tori c|claude <sub>       Claude Code   (e.g. tori c switch 2)
-  tori x|codex <sub>        Codex         (e.g. tori x switch 2)
-  tori g|a|agy <sub>        Antigravity   (e.g. tori g switch work)
-  tori help                 show this help
-  tori --version            print version
+  tori [--ascii]              picker (enter switch · a add · d remove · u meters)
+  tori list                   accounts per tool (--no-usage, --refresh, --json)
+  tori status                 current account per tool
+  tori usage                  show usage meters per tool (Antigravity starts off)
+  tori usage on|off <c|x|g|all> [--yes]   toggle meters (on shows a disclaimer)
+  tori switch                 rotate Claude Code and Codex to their next account
+  tori c|x|g <sub>            Claude Code / Codex / Antigravity (e.g. tori g switch work)
+  tori help | --version
 
-Per tool: list, status, add [alias], switch [num|email|alias],
-          remove <ref> [--yes], alias <ref> <name|--unset>, help
-  tori c add Work           tori x add Work         tori g login Work
-
-Antigravity only (Google's own sign-in each time):
-  tori g install [--yes]    run Google's official agy installer
-  tori g login [name]       sign in, and save the account under name
-  tori g logout             open agy to sign out
-  tori g cleanup [--yes]    delete Antigravity tokens saved by older versions`
+Per tool: list, status, add [alias], switch <ref>, remove <ref> [--yes], alias <ref> <name|--unset>
+Antigravity: install, login [name], logout, cleanup — see tori g help
+  Targets: --agy, --t3, --t3=<instance> (default: last choice, else all installed)`
 
 // IO configures streams and TTY state for CLI execution.
 type IO struct {
@@ -68,6 +59,12 @@ func Execute(args []string, version string) int {
 
 // Run executes the CLI using the provided Env, IO, and TUI launcher.
 func Run(env *provider.Env, args []string, version string, ioCfg IO, runTUI func(*provider.Env) int) int {
+	if len(args) == 2 && args[0] == openURLCommand {
+		return cmdOpenURL(args[1], ioCfg)
+	}
+	if version != "" {
+		provider.Version = version
+	}
 	if ioCfg.Stdout == nil {
 		ioCfg.Stdout = os.Stdout
 	}
@@ -90,6 +87,12 @@ func Run(env *provider.Env, args []string, version string, ioCfg IO, runTUI func
 	}
 	for _, w := range warnings {
 		env.Warn(w)
+	}
+	if !isInfoCommand(args) {
+		// Seal logins an older version saved as plain text.
+		if _, err := provider.MigrateSecrets(env); err != nil {
+			env.Warn("couldn't encrypt every saved login: " + err.Error())
+		}
 	}
 
 	if hasFlag(args, "--ascii") {
@@ -149,7 +152,7 @@ func Run(env *provider.Env, args []string, version string, ioCfg IO, runTUI func
 		}
 		return forEach(env, ioCfg, func(p provider.Provider) error {
 			if _, ok := p.(provider.SignInProvider); ok {
-				fmt.Fprintf(ioCfg.Stdout, "Not rotated: switching needs a sign-in (tori %s switch <account>).\n", p.Short())
+				fmt.Fprintf(ioCfg.Stdout, "Not rotated: choose an account explicitly (tori %s switch <account>).\n", p.Short())
 				return nil
 			}
 			out, err := provider.Switch(env, p, "")
@@ -166,6 +169,21 @@ func Run(env *provider.Env, args []string, version string, ioCfg IO, runTUI func
 		fmt.Fprintln(ioCfg.Stderr, usageText)
 		return 2
 	}
+}
+
+// isInfoCommand reports whether args only print help or the version.
+func isInfoCommand(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	switch args[0] {
+	case "version", "--version", "-v", "help", "-h", "--help":
+		return true
+	}
+	if len(args) >= 2 && (args[1] == "help" || args[1] == "-h" || args[1] == "--help") {
+		return true
+	}
+	return false
 }
 
 func forEach(env *provider.Env, ioCfg IO, fn func(provider.Provider) error) int {
@@ -372,6 +390,22 @@ func runProvider(env *provider.Env, p provider.Provider, argv []string, ioCfg IO
 	}
 	sub, rest := argv[0], argv[1:]
 
+	if tp, ok := p.(provider.TargetedProvider); ok {
+		var ids []string
+		rest, ids = parseTargetFlags(rest)
+		if len(ids) > 0 {
+			cloned := *env
+			cloned.Targets = ids
+			env = &cloned
+		}
+		if sub == "login" || sub == "switch" || sub == "sw" {
+			var err error
+			if env, err = offerInstall(env, tp, rest, ioCfg); err != nil {
+				return err
+			}
+		}
+	}
+
 	if sub != "help" && sub != "-h" && sub != "--help" {
 		_, _ = p.Compact(env)
 	}
@@ -429,12 +463,8 @@ func runProvider(env *provider.Env, p provider.Provider, argv []string, ioCfg IO
 		if err != nil {
 			return err
 		}
-		saved := "login"
-		if _, ok := p.(provider.SignInProvider); ok {
-			saved = "account name"
-		}
-		ok, err := confirm(fmt.Sprintf("Remove slot %d: %s? This only forgets the saved %s. [y/N] ",
-			slot.Number, p.Label(slot.Number, slot.Meta), saved), yes, ioCfg)
+		ok, err := confirm(fmt.Sprintf("Remove slot %d: %s? This only forgets the saved login. [y/N] ",
+			slot.Number, p.Label(slot.Number, slot.Meta)), yes, ioCfg)
 		if err != nil {
 			return err
 		}
@@ -557,16 +587,18 @@ func signInHelp(p provider.SignInProvider) string {
 
 %[2]s
 
-  tori %[1]s install                  run Google's official agy installer (asks first)
-  tori %[1]s login [name]             sign in with Google, saving the account under name
-  tori %[1]s logout                   open agy to sign out
-  tori %[1]s add <name>               name the account agy is already signed in to
-  tori %[1]s switch <num|email|alias> sign in to a saved account
-  tori %[1]s list                     list accounts (* = last signed in through Tori)
-  tori %[1]s status                   show that account
-  tori %[1]s remove <num|email|alias> forget an account name (asks first; --yes skips)
-  tori %[1]s alias <ref> <name>       set a short name (--unset to clear)
-  tori %[1]s cleanup                  delete tokens saved by older versions (asks first)
+  install              run Google's official agy installer (asks first)
+  login [name]         sign in with Google, save as name
+  logout               sign out (may cancel the saved login at Google)
+  add [name]           save the logins live now
+  switch <ref>         swap in a saved login (signs in only if none is saved)
+  list | status        saved accounts / where the current one is live
+  remove <ref>         forget a saved account (--yes skips the question)
+  alias <ref> <name>   set a short name (--unset clears)
+  cleanup              delete tokens saved by older versions (asks first)
+
+Targets: --agy (CLI and App), --t3 (all T3 Code), --t3=<name>. Default: last choice.
+e.g. tori %[1]s login work · tori %[1]s switch work --t3 · tori %[1]s cleanup
 
 %[3]s`, s, p.HelpTitle(), p.SetupText())
 }
@@ -613,6 +645,9 @@ func printProviderList(env *provider.Env, p provider.Provider, args []string, w 
 		}
 		var meta = accts[i].Meta
 		left := fmt.Sprintf(" %s %d: %s", mark, e.Number, p.Label(e.Number, meta))
+		if len(e.SignedIn) > 0 {
+			left += "  (" + strings.Join(e.SignedIn, ", ") + ")"
+		}
 		line := provider.UsageLine(e.Usage, e.Note)
 		lefts[i] = left
 		lines[i] = line

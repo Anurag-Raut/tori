@@ -143,6 +143,8 @@ type Model struct {
 
 	dlg        dialogState
 	aliasInput textinput.Model
+	codeInput  textinput.Model     // authorization code in the sign-in dialog
+	auth       *authSession        // the running Google sign-in, if any
 	legacy     map[string][]string // old token files by provider key
 
 	// execTerminal releases the screen to a command; tests replace it.
@@ -165,6 +167,9 @@ func NewModel(env *provider.Env) Model {
 	}
 	tuiEnv := *env
 	tuiEnv.Warn = func(string) {}
+	if tuiEnv.Vault != nil {
+		tuiEnv.Vault = tuiEnv.Vault.WithWarn(tuiEnv.Warn)
+	}
 
 	ascii := detectASCII(&tuiEnv)
 	noAnim := detectNoAnim(&tuiEnv)
@@ -192,6 +197,15 @@ func NewModel(env *provider.Env) Model {
 	ti.TextStyle = th.inputText
 	ti.PlaceholderStyle = th.inputPlace
 
+	ci := textinput.New()
+	ci.Prompt = ""
+	ci.Placeholder = "paste code or URL"
+	ci.CharLimit = 0
+	ci.Width = 44
+	ci.Cursor.Style = th.inputCursor
+	ci.TextStyle = th.inputText
+	ci.PlaceholderStyle = th.inputPlace
+
 	now := time.Now()
 	if tuiEnv.Now != nil {
 		now = tuiEnv.Now()
@@ -215,6 +229,7 @@ func NewModel(env *provider.Env) Model {
 		viewport:   vp,
 		dlg:        dialogState{hoverIdx: -1},
 		aliasInput: ti,
+		codeInput:  ci,
 		spinner:    sp,
 		glyphs:     g,
 		theme:      th,
@@ -631,7 +646,7 @@ func rotateAllCmd(env *provider.Env, providers []provider.Provider) tea.Cmd {
 			}
 		}
 		if rotated == 0 && skipped != "" {
-			return actionDoneMsg{ok: false, text: skipped + " needs a sign-in: select an account", now: now}
+			return actionDoneMsg{ok: false, text: skipped + " isn't rotated: select an account", now: now}
 		}
 		if rotated == 0 {
 			return actionDoneMsg{ok: false, text: "Need at least 2 accounts to rotate", now: now}
@@ -641,7 +656,7 @@ func rotateAllCmd(env *provider.Env, providers []provider.Provider) tea.Cmd {
 		}
 		text := "Rotated all tools"
 		if skipped != "" {
-			text = "Rotated, except " + skipped + " (needs sign-in)"
+			text = "Rotated, except " + skipped
 		}
 		return actionDoneMsg{ok: true, text: text, refresh: true, now: now}
 	}
@@ -687,7 +702,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case spinner.TickMsg:
-		if !m.loading || m.glyphs.noAnim {
+		if (!m.loading && !m.signInSpinning()) || m.glyphs.noAnim {
 			return m, nil
 		}
 		var cmd tea.Cmd
@@ -763,12 +778,27 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case installDoneMsg:
 		return m.handleInstallDone(msg)
 
+	case authStepMsg, authURLMsg, authStepDoneMsg, authDoneMsg:
+		return m.handleAuthMsg(msg)
+
 	case tea.MouseMsg:
+		// A sign-in ends only with esc; clicks don't cancel it.
+		if m.dlg.kind == dialogSignIn || (m.auth != nil && m.dlg.kind == dialogNone) {
+			return m, nil
+		}
 		return m.handleMouse(msg)
 
 	case tea.KeyMsg:
 		if key.Matches(msg, m.keys.ForceQuit) {
+			m.cancelAuth()
 			return m, tea.Quit
+		}
+		if m.dlg.kind == dialogSignIn {
+			return m.handleSignInKey(msg)
+		}
+		if m.auth != nil && m.dlg.kind == dialogNone {
+			// A sign-in or switch is still running.
+			return m, nil
 		}
 		if m.dlg.kind != dialogNone {
 			return m.handleDialogKey(msg)
@@ -993,9 +1023,13 @@ func (m Model) activateRow(row flatRow) (Model, tea.Cmd) {
 	if signsIn {
 		// No optimistic update: the switch happens only if the sign-in succeeds.
 		num := row.account.Number
-		return m, m.signInCmd(sp, fmt.Sprintf("Switched to %s", row.account.Email), func(env *provider.Env) error {
-			_, err := provider.Switch(env, sp, fmt.Sprintf("%d", num))
-			return err
+		email := row.account.Email
+		return m.withTargets(sp, "Switch Antigravity to "+email, func(m Model, ids []string) (Model, tea.Cmd) {
+			return m.startAuthFlow(sp, fmt.Sprintf("Switched to %s", email), func(env *provider.Env) error {
+				env.Targets = ids
+				_, err := provider.Switch(env, sp, fmt.Sprintf("%d", num))
+				return err
+			})
 		})
 	}
 
@@ -1084,6 +1118,9 @@ func (m Model) handleDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case dialogAddName:
 		return m.handleAddNameKey(msg)
 
+	case dialogTargets:
+		return m.handleTargetsKey(msg)
+
 	case dialogAddSignIn:
 		if key.Matches(msg, m.keys.Switch) {
 			return m, checkAddStatusCmd(m.env, m.dlg.provider, true)
@@ -1131,6 +1168,17 @@ func (m Model) executeDialogChoice(id string) (tea.Model, tea.Cmd) {
 	}
 
 	switch m.dlg.kind {
+	case dialogTargets:
+		if tid, ok := strings.CutPrefix(id, "target:"); ok {
+			for i, t := range m.dlg.targets {
+				if t.ID == tid {
+					m.dlg.cursor = i
+					return m.toggleTarget(), nil
+				}
+			}
+		}
+		return m, nil
+
 	case dialogAddName:
 		return m.submitName(id)
 
@@ -1151,14 +1199,20 @@ func (m Model) executeDialogChoice(id string) (tea.Model, tea.Cmd) {
 		m.dlg.close()
 		switch id {
 		case "signin":
-			return m, m.signInCmd(p, fmt.Sprintf("Signed in to %s", acct.Email), func(env *provider.Env) error {
-				_, err := p.Login(env, fmt.Sprintf("%d", acct.Number))
-				return err
+			return m.withTargets(p, "Sign in Antigravity as "+acct.Email, func(m Model, ids []string) (Model, tea.Cmd) {
+				return m.startAuthFlow(p, fmt.Sprintf("Signed in to %s", acct.Email), func(env *provider.Env) error {
+					env.Targets = ids
+					_, err := p.Login(env, fmt.Sprintf("%d", acct.Number))
+					return err
+				})
 			})
 		case "signout":
-			return m, m.signInCmd(p, "agy closed. No account is marked signed in", func(env *provider.Env) error {
-				_, err := p.Logout(env)
-				return err
+			return m.withTargets(p, "Sign out of Antigravity", func(m Model, ids []string) (Model, tea.Cmd) {
+				return m, m.signInCmd(p, "Signed out.", func(env *provider.Env) error {
+					env.Targets = ids
+					_, err := p.Logout(env)
+					return err
+				})
 			})
 		}
 

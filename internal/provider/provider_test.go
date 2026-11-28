@@ -111,8 +111,10 @@ func TestNoNetworkWhenUsageOff(t *testing.T) {
 		},
 	}, 0o600, false)
 
-	// agy is installed; naming its account reads no login.
+	// agy is installed and signed in through its token file.
 	envMap["TORI_AGY_BIN"] = codexAuth
+	_ = store.WriteBytesAtomic(filepath.Join(env.Home, ".gemini", "antigravity-cli", "antigravity-oauth-token"),
+		[]byte(`{"token":{"access_token":"at","refresh_token":"rt-g1"},"id_token_email":"carol@example.com"}`), 0o600, false)
 
 	for _, p := range All() {
 		if _, err := p.Add(env, []string{"work"}); err != nil {
