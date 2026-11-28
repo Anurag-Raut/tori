@@ -245,8 +245,8 @@ func (c *Claude) applyLive(env *Env, oauth, account map[string]any) error {
 	return store.WriteJSONAtomic(cfgPath, cfg, 0o600, true)
 }
 
-func (c *Claude) saveSlot(dir string, oauth, account map[string]any, meta *store.Meta) error {
-	if err := store.WriteJSONAtomic(filepath.Join(dir, "oauth.json"), oauth, 0o600, false); err != nil {
+func (c *Claude) saveSlot(env *Env, dir string, oauth, account map[string]any, meta *store.Meta) error {
+	if err := env.writeSecretJSON(filepath.Join(dir, "oauth.json"), secretName(c.Key(), "oauth.json"), oauth); err != nil {
 		return err
 	}
 	if account == nil {
@@ -293,7 +293,7 @@ func (c *Claude) refreshCurrentSnapshot(env *Env, accts []store.Slot) {
 			if acct == nil {
 				acct = store.ReadJSONMap(filepath.Join(s.Dir, "account.json"))
 			}
-			_ = c.saveSlot(s.Dir, oauth, acct, &s.Meta)
+			_ = c.saveSlot(env, s.Dir, oauth, acct, &s.Meta)
 			return
 		}
 	}
@@ -440,7 +440,7 @@ func (c *Claude) Add(env *Env, args []string) ([]string, error) {
 			if len(args) > 0 && args[0] != "" {
 				s.Meta.Alias = args[0]
 			}
-			if err := c.saveSlot(s.Dir, oauth, account, &s.Meta); err != nil {
+			if err := c.saveSlot(env, s.Dir, oauth, account, &s.Meta); err != nil {
 				return nil, err
 			}
 			ClearUsageCooldown(s.Dir)
@@ -458,7 +458,7 @@ func (c *Claude) Add(env *Env, args []string) ([]string, error) {
 		meta.Alias = args[0]
 	}
 	dir := store.SlotDir(env.Root, c.Key(), n)
-	if err := c.saveSlot(dir, oauth, account, &meta); err != nil {
+	if err := c.saveSlot(env, dir, oauth, account, &meta); err != nil {
 		return nil, err
 	}
 	return []string{fmt.Sprintf("Added slot %d: %s", n, c.Label(n, meta))}, nil
@@ -470,7 +470,10 @@ func (c *Claude) Activate(env *Env, slot store.Slot, accts []store.Slot, cur *in
 		env.warn("the current login isn't saved; run `tori c add` first to keep it.")
 	}
 	c.refreshCurrentSnapshot(env, accts)
-	oauth := store.ReadJSONMap(filepath.Join(slot.Dir, "oauth.json"))
+	oauth, err := env.readSlotSecretMap(slot, "oauth.json", secretName(c.Key(), "oauth.json"))
+	if err != nil {
+		return nil, err
+	}
 	if len(oauth) == 0 {
 		return nil, Failf("slot %d is empty or corrupt; remove it and add it again.", slot.Number)
 	}
@@ -604,7 +607,11 @@ func (c *Claude) Fetch(env *Env, slot store.Slot, active bool, ctx any) ([]Windo
 			oauth = m
 		}
 	} else {
-		oauth = store.ReadJSONMap(filepath.Join(slot.Dir, "oauth.json"))
+		var err error
+		oauth, err = env.readSlotSecretMap(slot, "oauth.json", secretName(c.Key(), "oauth.json"))
+		if err != nil {
+			return nil, err
+		}
 	}
 	if len(oauth) == 0 || getString(oauth, "accessToken") == "" {
 		return nil, errors.New("no token")
@@ -616,8 +623,8 @@ func (c *Claude) Fetch(env *Env, slot store.Slot, active bool, ctx any) ([]Windo
 			return nil, err
 		}
 		bakPath := filepath.Join(slot.Dir, "oauth.json.bak")
-		_ = store.WriteJSONAtomic(bakPath, cur, 0o600, false)
-		if err := store.WriteJSONAtomic(filepath.Join(slot.Dir, "oauth.json"), next, 0o600, false); err != nil {
+		_ = env.writeSecretJSON(bakPath, secretName(c.Key(), "oauth.json"), cur)
+		if err := env.writeSecretJSON(filepath.Join(slot.Dir, "oauth.json"), secretName(c.Key(), "oauth.json"), next); err != nil {
 			return nil, err
 		}
 		_ = os.Remove(bakPath)

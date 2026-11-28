@@ -20,6 +20,9 @@ type Meta struct {
 	Plan        string `json:"plan,omitempty"`
 	Alias       string `json:"alias,omitempty"`
 	Added       int64  `json:"added,omitempty"`
+	// Fingerprints holds, per Antigravity target, the sha256 of the saved
+	// refresh token. It identifies a login without holding any secret.
+	Fingerprints map[string]string `json:"fingerprints,omitempty"`
 }
 
 // Slot represents a single saved account directory under <root>/<provider>/accounts/<n>.

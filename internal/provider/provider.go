@@ -2,6 +2,7 @@ package provider
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/Anurag-Raut/tori/internal/config"
 	"github.com/Anurag-Raut/tori/internal/store"
+	"github.com/Anurag-Raut/tori/internal/vault"
 )
 
 // ErrPerm indicates an active account's token expired and the official app must refresh it.
@@ -87,6 +89,10 @@ type Env struct {
 	Warn           func(string)
 	Environ        func(string) string
 	Keyring        KeyringStore
+	// Vault seals saved logins. Nil builds one from Root and Keyring.
+	Vault *vault.Vault
+	// ProcessRunning reports whether a program, "t3" or "antigravity-app", runs now. Nil uses the system's process list.
+	ProcessRunning func(program string) bool
 	LookPath       func(name string) (string, error)
 
 	// Streams and runner for commands the user interacts with (sign-in, install).
@@ -98,12 +104,46 @@ type Env struct {
 	// UpdateNotice is a one-line "newer version available" message shown by the
 	// picker. Empty means nothing to show.
 	UpdateNotice string
+
+	// Targets picks the Antigravity targets to sign in to (see Antigravity.Targets).
+	// Empty means the remembered choice, else every installed target.
+	Targets []string
+	// AuthUI lets the TUI handle Google sign-in inside its own dialogs instead of
+	// writing prompts to the terminal. Nil uses CLI terminal prompts.
+	AuthUI AuthUI
+	// OpenBrowser opens a validated Google sign-in URL in the system browser.
+	// Nil disables auto-opening (e.g. in tests).
+	OpenBrowser func(url string) error
+	// Ctx ends an Antigravity sign-in when cancelled. Nil means Ctrl+C only.
+	Ctx context.Context
+	// Executable returns Tori's own path, for the link opener. Nil uses os.Executable.
+	Executable func() (string, error)
+	// ProcEnviron lists the environment given to T3 Code's runtime. Nil uses os.Environ.
+	ProcEnviron func() []string
+}
+
+// AuthStep describes one app's sign-in step in an Antigravity flow.
+type AuthStep struct {
+	Index     int    // 1-based step number
+	Total     int    // total apps needing sign-in
+	Target    Target // target being signed in to
+	Account   string // account alias or email, if known
+	NeedsCode bool   // true when the user must paste an authorization code (agy)
+}
+
+// AuthUI lets an interactive UI (the TUI) present Google sign-in steps and read
+// authorization codes without releasing the terminal screen.
+type AuthUI interface {
+	Step(step AuthStep)
+	OpenURL(url string, opened bool)
+	StepDone(target Target)
+	ReadCode(ctx context.Context) (string, error)
 }
 
 // NewEnv constructs a default Env from process environment variables.
 func NewEnv() *Env {
 	root, overridden := config.RootDir()
-	return &Env{
+	e := &Env{
 		Root:           root,
 		RootOverridden: overridden,
 		Home:           config.HomeDir(),
@@ -111,17 +151,24 @@ func NewEnv() *Env {
 		Now:            time.Now,
 		GOOS:           runtime.GOOS,
 		GOARCH:         runtime.GOARCH,
-		Warn: func(msg string) {
-			fmt.Fprintf(os.Stderr, "tori: %s\n", msg)
-		},
-		Environ:    os.Getenv,
-		Keyring:    osKeyring{},
-		LookPath:   exec.LookPath,
-		Stdin:      os.Stdin,
-		Stdout:     os.Stdout,
-		Stderr:     os.Stderr,
-		RunCommand: (*exec.Cmd).Run,
+		Environ:        os.Getenv,
+		Keyring:        osKeyring{},
+		LookPath:       exec.LookPath,
+		Stdin:          os.Stdin,
+		Stdout:         os.Stdout,
+		Stderr:         os.Stderr,
+		RunCommand:     (*exec.Cmd).Run,
+		OpenBrowser:    func(u string) error { return OpenBrowserURL(runtime.GOOS, u) },
 	}
+	e.Warn = func(msg string) {
+		w := e.Stderr
+		if w == nil {
+			w = os.Stderr
+		}
+		fmt.Fprintf(w, "tori: %s\n", msg)
+	}
+	e.Vault = vault.New(root, e.Keyring, func(msg string) { e.warn(msg) })
+	return e
 }
 
 // runInteractive runs cmd attached to the user's terminal.
@@ -227,6 +274,8 @@ type AccountEntry struct {
 	Plan   *PlanInfo  `json:"plan"`
 	Usage  *UsageInfo `json:"usage"`
 	Note   string     `json:"-"`
+	// SignedIn names the targets where the account is live now (Antigravity).
+	SignedIn []string `json:"-"`
 }
 
 // JSONList is the schemaVersion 1 JSON payload for `tori <tool> list --json`.
@@ -277,8 +326,8 @@ type Provider interface {
 	Fetch(env *Env, slot store.Slot, active bool, ctx any) ([]Window, error)
 }
 
-// SignInProvider switches accounts by running the tool's own sign-in. Tori saves
-// only account names for it and never copies or writes its logins.
+// SignInProvider saves each account's login and swaps it in on switch. When an
+// account has no saved login for a target, it runs the tool's own sign-in.
 type SignInProvider interface {
 	Provider
 	Installed(env *Env) bool
@@ -290,10 +339,29 @@ type SignInProvider interface {
 	DeleteLegacyTokens(env *Env) (int, error)
 }
 
-// activeOnlyUsage is implemented by providers that can read quota only for the
-// signed-in account. Other accounts show their last cached reading.
-type activeOnlyUsage interface {
-	UsageActiveOnly() bool
+// TargetedProvider is a SignInProvider with several places to sign in to.
+type TargetedProvider interface {
+	SignInProvider
+	// Targets lists what can be signed in to now.
+	Targets(env *Env) []Target
+	// AllTargets lists every supported target, including uninstalled ones with Unavailable set.
+	AllTargets(env *Env) []Target
+	// Remembered returns the target IDs to pre-check.
+	Remembered(env *Env) []string
+}
+
+// slotUsageFilter is implemented by providers that can only refresh quota for
+// some slots (e.g. Antigravity slots with a usable saved or live login). Other
+// slots keep their last cached reading without triggering network errors.
+type slotUsageFilter interface {
+	CanFetchUsage(env *Env, slot store.Slot, active bool) bool
+}
+
+// liveReconciler is implemented by providers whose external runtime may rotate
+// live tokens (e.g. T3 Code rotating acp_token.json). It reconciles rotated
+// live tokens back to their matching saved slot when network is allowed.
+type liveReconciler interface {
+	ReconcileLive(env *Env, accts []store.Slot) []store.Slot
 }
 
 // UsageError is a quota failure with its own user-facing label.
@@ -410,8 +478,8 @@ func Switch(env *Env, p Provider, ref string) ([]string, error) {
 	}
 	_, signsIn := p.(SignInProvider)
 	if signsIn && ref == "" {
-		// Each switch is a sign-in the user asks for by account; never rotate.
-		return nil, Failf("choose the account to sign in to: tori %s switch <num|email|alias>", p.Short())
+		// Antigravity accounts are switched explicitly by name; never rotate.
+		return nil, Failf("choose the account to switch to: tori %s switch <num|email|alias>", p.Short())
 	}
 	cur := p.Current(env, accts)
 	var target store.Slot
@@ -420,12 +488,9 @@ func Switch(env *Env, p Provider, ref string) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		if cur != nil && target.Number == *cur {
-			out := []string{fmt.Sprintf("Already on slot %d: %s", target.Number, p.Label(target.Number, target.Meta))}
-			if signsIn {
-				out = append(out, fmt.Sprintf("To sign in again: tori %s login %s", p.Short(), ref))
-			}
-			return out, nil
+		// A sign-in provider is live on several targets, so it checks each itself.
+		if cur != nil && target.Number == *cur && !signsIn {
+			return []string{fmt.Sprintf("Already on slot %d: %s", target.Number, p.Label(target.Number, target.Meta))}, nil
 		}
 	} else {
 		if len(accts) < 2 {
@@ -613,6 +678,10 @@ func usageErrorBackoff(err error, failCount int) time.Duration {
 	if errors.Is(err, ErrPerm) {
 		return config.UsageAuthErrorCooldown
 	}
+	var userErr *UserError
+	if errors.As(err, &userErr) {
+		return config.UsageAuthErrorCooldown
+	}
 	return expBackoff(config.UsageErrorBase, config.UsageErrorMax, failCount)
 }
 
@@ -657,7 +726,7 @@ func UsageForSlot(env *Env, p Provider, slot store.Slot, active bool, ctx any, n
 	var cache UsageCache
 	_ = store.ReadJSON(usagePath, &cache)
 	prevFetched := cache.FetchedAt
-	if a, ok := p.(activeOnlyUsage); ok && a.UsageActiveOnly() && !active {
+	if f, ok := p.(slotUsageFilter); ok && !f.CanFetchUsage(env, slot, active) {
 		network = false
 	}
 	cache = p.Preload(env, slot, cache)
@@ -708,8 +777,12 @@ func UsageForSlot(env *Env, p Provider, slot store.Slot, active bool, ctx any, n
 			rawErr := "offline"
 			var he *HTTPError
 			var ue *UsageError
+			var userErr *UserError
 			if errors.As(err, &ue) {
 				rawErr = ue.Text
+				errText = rawErr
+			} else if errors.As(err, &userErr) {
+				rawErr = userErr.Msg
 				errText = rawErr
 			} else if errors.As(err, &he) {
 				rawErr = HTTPStatusText(he.StatusCode)
@@ -803,6 +876,11 @@ func Entries(env *Env, p Provider, network, force bool) ([]AccountEntry, *int, e
 	if err != nil {
 		return nil, nil, err
 	}
+	if network && !env.DisableNetwork {
+		if r, ok := p.(liveReconciler); ok {
+			accts = r.ReconcileLive(env, accts)
+		}
+	}
 	cur := p.Current(env, accts)
 	usage := UsageForAll(env, p, accts, cur, network, force)
 	// Re-read slots in case usage fetch learned metadata (e.g., Antigravity email).
@@ -824,7 +902,7 @@ func Entries(env *Env, p Provider, network, force bool) ([]AccountEntry, *int, e
 			planPtr = &PlanInfo{Label: s.Meta.Plan}
 		}
 		active := cur != nil && s.Number == *cur
-		out = append(out, AccountEntry{
+		entry := AccountEntry{
 			Number: s.Number,
 			Email:  name,
 			Alias:  aliasPtr,
@@ -832,7 +910,13 @@ func Entries(env *Env, p Provider, network, force bool) ([]AccountEntry, *int, e
 			Plan:   planPtr,
 			Usage:  usage[s.Number],
 			Note:   p.ListNote(s.Meta),
-		})
+		}
+		if tp, ok := p.(interface {
+			SignedInTargets(*Env, store.Slot) []string
+		}); ok {
+			entry.SignedIn = tp.SignedInTargets(env, s)
+		}
+		out = append(out, entry)
 	}
 	return out, cur, nil
 }

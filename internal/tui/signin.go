@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/key"
@@ -166,11 +167,15 @@ func deleteLegacyCmd(env *provider.Env, p provider.SignInProvider) tea.Cmd {
 	}
 }
 
-// saveNameCmd records name as the signed-in account without a new sign-in.
+// saveNameCmd captures the live login into name without starting a new sign-in.
 func saveNameCmd(env *provider.Env, p provider.SignInProvider, name string) tea.Cmd {
 	return func() tea.Msg {
-		_, err := p.Add(env, []string{name})
-		msg := actionDoneMsg{ok: true, text: fmt.Sprintf("Saved %s as signed in", name), refresh: true, selectKey: p.Key()}
+		out, err := p.Add(env, []string{name})
+		text := fmt.Sprintf("Saved %s", name)
+		if len(out) > 0 {
+			text = out[0]
+		}
+		msg := actionDoneMsg{ok: true, text: text, refresh: true, selectKey: p.Key()}
 		if err != nil {
 			msg.ok = false
 			msg.text = err.Error()
@@ -217,8 +222,99 @@ func (m Model) submitName(id string) (tea.Model, tea.Cmd) {
 	if id == "save" {
 		return m, saveNameCmd(m.env, p, name)
 	}
-	return m, m.signInCmd(p, fmt.Sprintf("Signed in to %s", name), func(env *provider.Env) error {
-		_, err := p.Login(env, name)
-		return err
+	return m.withTargets(p, "Sign in Antigravity as "+name, func(m Model, ids []string) (Model, tea.Cmd) {
+		return m.startAuthFlow(p, fmt.Sprintf("Signed in to %s", name), func(env *provider.Env) error {
+			env.Targets = ids
+			_, err := p.Login(env, name)
+			return err
+		})
 	})
+}
+
+// withTargets runs act with the Antigravity targets to use. It always asks
+// when Tori knows more than one target, showing missing ones disabled; with one
+// it just goes (nil means the default choice).
+func (m Model) withTargets(p provider.SignInProvider, title string, act func(Model, []string) (Model, tea.Cmd)) (Model, tea.Cmd) {
+	tp, ok := p.(provider.TargetedProvider)
+	if !ok {
+		return act(m, nil)
+	}
+	targets := tp.AllTargets(m.env)
+	if len(targets) <= 1 {
+		return act(m, nil)
+	}
+	remembered := tp.Remembered(m.env)
+	m.dlg.close()
+	m.dlg.kind = dialogTargets
+	m.dlg.provider = p
+	m.dlg.targets = targets
+	m.dlg.title = title
+	m.dlg.pick = act
+	m.dlg.checked = make([]bool, len(targets))
+	m.dlg.cursor = -1
+	for i, t := range targets {
+		if t.Unavailable != "" {
+			continue
+		}
+		if m.dlg.cursor < 0 {
+			m.dlg.cursor = i
+		}
+		m.dlg.checked[i] = slices.Contains(remembered, t.ID)
+	}
+	if m.dlg.cursor < 0 {
+		m.dlg.cursor = 0
+	}
+	return m, nil
+}
+
+// toggleTarget flips the target under the cursor. A missing target can't be
+// checked; its install hint is shown instead.
+func (m Model) toggleTarget() Model {
+	i := m.dlg.cursor
+	if i >= 0 && i < len(m.dlg.targets) && m.dlg.targets[i].Unavailable != "" {
+		m.dlg.targetNotice = m.dlg.targets[i].Unavailable
+		return m
+	}
+	checked := append([]bool(nil), m.dlg.checked...)
+	if i >= 0 && i < len(checked) {
+		checked[i] = !checked[i]
+	}
+	m.dlg.checked = checked
+	m.dlg.needTarget = false
+	m.dlg.targetNotice = ""
+	return m
+}
+
+// handleTargetsKey moves, toggles with space, and starts with Enter.
+func (m Model) handleTargetsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	n := len(m.dlg.targets)
+	switch {
+	case msg.Type == tea.KeySpace || msg.String() == " ":
+		return m.toggleTarget(), nil
+	case key.Matches(msg, m.keys.Down):
+		m.dlg.cursor = (m.dlg.cursor + 1) % n
+		m.dlg.targetNotice = ""
+	case key.Matches(msg, m.keys.Up):
+		m.dlg.cursor = (m.dlg.cursor - 1 + n) % n
+		m.dlg.targetNotice = ""
+	case key.Matches(msg, m.keys.Switch):
+		if i := m.dlg.cursor; i >= 0 && i < n && m.dlg.targets[i].Unavailable != "" {
+			m.dlg.targetNotice = m.dlg.targets[i].Unavailable
+			return m, nil
+		}
+		var ids []string
+		for i, t := range m.dlg.targets {
+			if m.dlg.checked[i] && t.Unavailable == "" {
+				ids = append(ids, t.ID)
+			}
+		}
+		if len(ids) == 0 {
+			m.dlg.needTarget = true
+			return m, nil
+		}
+		pick := m.dlg.pick
+		m.dlg.close()
+		return pick(m, ids)
+	}
+	return m, nil
 }

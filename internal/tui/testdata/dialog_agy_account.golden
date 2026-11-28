@@ -3,10 +3,11 @@
                          +------------------------------------------------+                         
                          |                                                |                         
                          |  work                                          |                         
-                         |  Slot 1 - marked signed in                     |                         
+                         |  Slot 1 - live                                 |                         
                          |                                                |                         
-                         |  Sign out opens agy. Type /logout if you're    |                         
-                         |  still signed in, then /exit to come back.     |                         
+                         |  Signing out may cancel this login at Google,  |                         
+                         |  so its saved copy may stop working. For agy,  |                         
+                         |  type /logout then /exit.                      |                         
                          |                                                |                         
                          |   Sign in again                                |                         
                          |   Sign out                                     |                         
@@ -15,4 +16,3 @@
                          |  enter choose - esc cancel                     |                         
                          |                                                |                         
                          +------------------------------------------------+                         
-                                                                                                    
