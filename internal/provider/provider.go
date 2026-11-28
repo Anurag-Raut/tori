@@ -104,6 +104,9 @@ type Env struct {
 	// Targets picks the Antigravity targets to sign in to (see Antigravity.Targets).
 	// Empty means the remembered choice, else every installed target.
 	Targets []string
+	// SignedIn is set when an Antigravity action ran a Google sign-in, so the
+	// picker can keep its summary on screen until the user presses Enter.
+	SignedIn bool
 	// Ctx ends an Antigravity sign-in in T3 Code when cancelled. Nil means Ctrl+C only.
 	Ctx context.Context
 	// Executable returns Tori's own path, for the link opener. Nil uses os.Executable.

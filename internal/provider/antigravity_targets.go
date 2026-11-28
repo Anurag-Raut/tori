@@ -301,6 +301,7 @@ func (g *Antigravity) acpFail(err error, doing string) error {
 func (g *Antigravity) signInT3Fresh(env *Env, t Target, who string) ([]byte, error) {
 	ctx, stopSig := signal.NotifyContext(env.context(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stopSig()
+	env.SignedIn = true
 	if who != "" {
 		env.say("Sign in to Google as %s for %s.", who, t.Name)
 	} else {

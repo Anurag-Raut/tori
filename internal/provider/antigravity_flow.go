@@ -131,6 +131,51 @@ func (g *Antigravity) signInTarget(env *Env, t Target, who string) (liveLogin, e
 	return l, nil
 }
 
+// targetNames lists targets for the plan line: "A", "A, then B".
+func labelsOf(sel []Target) []string {
+	out := make([]string, len(sel))
+	for i, t := range sel {
+		out[i] = t.Label
+	}
+	return out
+}
+
+func targetNames(sel []Target) string {
+	names := make([]string, len(sel))
+	for i, t := range sel {
+		names[i] = t.Label
+	}
+	return strings.Join(names, ", then ")
+}
+
+// stepHeader prints a numbered header before each app when several are switched.
+func stepHeader(env *Env, i, n int, t Target) {
+	if n < 2 {
+		return
+	}
+	title := fmt.Sprintf(" Step %d of %d: %s ", i+1, n, t.Label)
+	env.say("\n━━━%s%s", title, strings.Repeat("━", max(3, 60-len([]rune(title)))))
+}
+
+// stepDone prints the result line for one app.
+func stepDone(env *Env, n int, t Target, what string) {
+	if n < 2 {
+		return
+	}
+	env.say("✓ %s: %s", t.Label, what)
+}
+
+// summary prints the closing block when several apps were handled.
+func summary(env *Env, n int, done []string) {
+	if n < 2 || len(done) == 0 {
+		return
+	}
+	env.say("\n━━━ Done %s", strings.Repeat("━", 55))
+	for _, d := range done {
+		env.say("  ✓ %s", d)
+	}
+}
+
 func restartNote(t Target) string {
 	if t.IsT3() {
 		return "Restart T3 Code or start a new chat."
@@ -173,7 +218,12 @@ func (g *Antigravity) Login(env *Env, name string) ([]string, error) {
 	}
 	var out []string
 	var done []string
-	for _, t := range sel {
+	if len(sel) > 1 {
+		env.say("Signing in to %d apps, one after the other: %s.", len(sel), targetNames(sel))
+		env.say("Each app has its own Google sign-in.")
+	}
+	for i, t := range sel {
+		stepHeader(env, i, len(sel), t)
 		prior, _ := g.resaveLive(env, &accts, t)
 		l, err := g.signInTarget(env, t, who)
 		if err == nil {
@@ -188,7 +238,11 @@ func (g *Antigravity) Login(env *Env, name string) ([]string, error) {
 					out = append(out, lines...)
 					out = append(out, restartNote(t))
 					g.warnIfRunning(env, t)
+					stepDone(env, len(sel), t, "signed in and saved")
 					done = append(done, t.Short)
+					if i == len(sel)-1 {
+						summary(env, len(sel), labelsOf(sel))
+					}
 					continue
 				}
 			}
@@ -300,7 +354,13 @@ func (g *Antigravity) Activate(env *Env, slot store.Slot, accts []store.Slot, _ 
 		return nil, err
 	}
 	var out []string
-	for _, t := range sel {
+	var done []string
+	who := g.Label(slot.Number, slot.Meta)
+	if len(sel) > 1 {
+		env.say("Switching Antigravity to %s in %d apps, one after the other: %s.", who, len(sel), targetNames(sel))
+	}
+	for i, t := range sel {
+		stepHeader(env, i, len(sel), t)
 		prior, hasLive := g.resaveLive(env, &accts, t)
 		cur := slotByNumber(accts, slot.Number)
 		if cur == nil {
@@ -309,6 +369,8 @@ func (g *Antigravity) Activate(env *Env, slot store.Slot, accts []store.Slot, _ 
 		if hasLive {
 			if m := matchSlot(accts, prior); m != nil && m.Number == slot.Number {
 				out = append(out, fmt.Sprintf("%s already uses this login.", t.Short))
+				stepDone(env, len(sel), t, "already on this account")
+				done = append(done, t.Label+": already on "+who)
 				continue
 			}
 		}
@@ -316,11 +378,16 @@ func (g *Antigravity) Activate(env *Env, slot store.Slot, accts []store.Slot, _ 
 		if err != nil {
 			return out, err
 		}
+		what := "switched with the saved login"
 		if has {
 			if err := g.writeLive(env, t, saved, prior); err != nil {
 				return out, err
 			}
 		} else {
+			what = "signed in, saved and switched"
+			if len(sel) > 1 {
+				env.say("No saved %s login for %s yet, so Google's sign-in opens once.", t.Label, who)
+			}
 			l, err := g.signInTarget(env, t, g.Label(cur.Number, cur.Meta))
 			if err != nil {
 				return out, err
@@ -341,7 +408,10 @@ func (g *Antigravity) Activate(env *Env, slot store.Slot, accts []store.Slot, _ 
 		ClearUsageCooldown(cur.Dir)
 		out = append(out, restartNote(t))
 		g.warnIfRunning(env, t)
+		stepDone(env, len(sel), t, what)
+		done = append(done, t.Label+": "+what+" ("+restartNote(t)+")")
 	}
+	summary(env, len(sel), done)
 	return out, nil
 }
 

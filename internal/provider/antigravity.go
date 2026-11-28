@@ -177,10 +177,11 @@ func (g *Antigravity) signIn(env *Env, who string) error {
 	if !g.agyInstalled(env) {
 		return Fail("agy isn't installed. Run `tori g install` first.")
 	}
+	env.SignedIn = true
 	if who != "" {
-		env.say("Sign in to Google as %s.", who)
+		env.say("Sign in to Google as %s for the Antigravity CLI & App.", who)
 	} else {
-		env.say("Sign in to Google with the account you want to use.")
+		env.say("Sign in to Google with the account you want to use in the Antigravity CLI & App.")
 	}
 	cancel := "Ctrl+D"
 	if env.GOOS == "windows" {

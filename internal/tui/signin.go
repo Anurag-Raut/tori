@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"bufio"
 	"fmt"
 	"io"
 	"strings"
@@ -21,7 +22,19 @@ type terminalAction struct {
 func (a *terminalAction) SetStdin(r io.Reader)  { a.env.Stdin = r }
 func (a *terminalAction) SetStdout(w io.Writer) { a.env.Stdout = w }
 func (a *terminalAction) SetStderr(w io.Writer) { a.env.Stderr = w }
-func (a *terminalAction) Run() error            { return a.run(&a.env) }
+func (a *terminalAction) Run() error {
+	err := a.run(&a.env)
+	// After a Google sign-in, keep the steps and summary on screen until the
+	// user has read them; a plain saved-login swap returns at once.
+	if a.env.SignedIn && a.env.Stdout != nil && a.env.Stdin != nil {
+		if err != nil {
+			fmt.Fprintf(a.env.Stdout, "\n%v\n", err)
+		}
+		fmt.Fprint(a.env.Stdout, "\nPress Enter to go back to Tori.")
+		_, _ = bufio.NewReader(a.env.Stdin).ReadString('\n')
+	}
+	return err
+}
 
 // signInCmd hands the terminal to the tool's sign-in and reports the outcome.
 func (m Model) signInCmd(p provider.Provider, success string, run func(env *provider.Env) error) tea.Cmd {

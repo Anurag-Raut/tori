@@ -133,6 +133,21 @@ func TestBothTargetsGroupByEmailAndSwapExactBytes(t *testing.T) {
 	if st, _ := os.Stat(f.t3Path()); runtimeNotWindows() && st.Mode().Perm() != 0o600 {
 		t.Fatalf("T3 login mode = %v", st.Mode().Perm())
 	}
+	t.Logf("switch output:\n%s", stdout.String())
+	for _, want := range []string{
+		"in 2 apps, one after the other: Antigravity CLI & App (agy), then T3 Code.",
+		"Step 1 of 2: Antigravity CLI & App (agy)",
+		"Step 2 of 2: T3 Code",
+		"✓ T3 Code: switched with the saved login",
+		"━━━ Done",
+	} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Fatalf("switch output is missing %q:\n%s", want, stdout.String())
+		}
+	}
+	if f.env.SignedIn {
+		t.Fatal("a saved-login swap must not count as a sign-in")
+	}
 	text := strings.Join(sw, "\n")
 	if !strings.Contains(text, "Restart agy and the Antigravity App.") || !strings.Contains(text, "Restart T3 Code or start a new chat.") {
 		t.Fatalf("out = %v", sw)
@@ -407,4 +422,3 @@ func TestAddAliasNotDuplicatedAcrossDifferentAccounts(t *testing.T) {
 		t.Fatalf("expected alias 'work' on exactly 1 slot, got %d (%+v)", withAlias, slots)
 	}
 }
-
