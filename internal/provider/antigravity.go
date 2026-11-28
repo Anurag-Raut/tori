@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -22,14 +21,14 @@ const (
 	agyTokenSkewSec  = 60.0
 
 	// agy keeps its login in this OS keyring entry, or in a token file when no
-	// keyring is available. Tori only reads it, and only for opted-in meters.
+	// keyring is available. Tori saves it and writes it back on switch.
 	agyKeyringService = "gemini"
 	agyKeyringUser    = "antigravity"
 
 	agyInstallShURL  = "https://antigravity.google/cli/install.sh"
 	agyInstallPS1URL = "https://antigravity.google/cli/install.ps1"
 
-	// agyAccountFile marks a slot. A slot holds an account name, never a login.
+	// agyAccountFile marks a slot. The logins sit sealed under logins/.
 	agyAccountFile = "account.json"
 )
 
@@ -40,30 +39,9 @@ var agyLegacyTokenFiles = []string{"auth.json", "acp_token.json", "access.json"}
 // A directory holding only old token files still counts as a saved account.
 var agySlotFiles = []string{agyAccountFile, "auth.json", "acp_token.json"}
 
-// Antigravity implements SignInProvider for the Antigravity CLI (agy).
-// Accounts change only through Google's own sign-in inside agy.
+// Antigravity implements SignInProvider for the Antigravity CLI and App (agy)
+// and for T3 Code. Each saved account holds one sealed login per target.
 type Antigravity struct{}
-
-type agyAccount struct {
-	// SignedIn holds, per target ID, when Tori last signed this account in there.
-	SignedIn map[string]int64 `json:"signedIn,omitempty"`
-	// SignedInAt is the older single marker. It is read as the agy sign-in.
-	SignedInAt int64 `json:"signedInAt,omitempty"`
-}
-
-// times returns the sign-in times by target, including an old signedInAt.
-func (a agyAccount) times() map[string]int64 {
-	out := make(map[string]int64, len(a.SignedIn)+1)
-	for k, v := range a.SignedIn {
-		out[k] = v
-	}
-	if a.SignedInAt > 0 {
-		if _, ok := out[TargetAgy]; !ok {
-			out[TargetAgy] = a.SignedInAt
-		}
-	}
-	return out
-}
 
 func (g *Antigravity) Key() string       { return "antigravity" }
 func (g *Antigravity) Title() string     { return "Antigravity" }
@@ -71,19 +49,19 @@ func (g *Antigravity) Short() string     { return "g" }
 func (g *Antigravity) Names() []string   { return []string{"g", "a", "agy", "antigravity", "gemini"} }
 func (g *Antigravity) LegacyDir() string { return ".aswap" }
 func (g *Antigravity) SlotFile() string  { return agyAccountFile }
-func (g *Antigravity) AddHint() string   { return "tori g add <name>" }
+func (g *Antigravity) AddHint() string   { return "tori g add" }
 func (g *Antigravity) PermError() string { return "open agy to renew" }
 func (g *Antigravity) SetupHint() string {
-	return "Run `tori g login <name>` to sign in with Google."
+	return "Sign in to agy, the App or T3 Code, then run `tori g add`."
 }
 func (g *Antigravity) HelpTitle() string {
 	return "Antigravity accounts (agy CLI and App, and T3 Code)"
 }
 func (g *Antigravity) SetupText() string {
-	return "Setup: `tori g install` for agy (it also covers the Antigravity App), or install Antigravity\n" +
-		"in T3 Code's settings. Then `tori g login work` and `tori g login personal`.\n" +
-		"Every switch is a new Google sign-in. Tori saves account names, never logins.\n" +
-		"T3 Code uses its own copy of Google's runtime. Restart T3 Code or start a new chat after switching.\n" +
+	return "Setup: sign in to Antigravity as account A (agy, the App or T3 Code) -> `tori g add`;\n" +
+		"then sign in as account B -> `tori g add`. Switching swaps the saved login with no sign-in page.\n" +
+		"An account with no saved login for a target signs in once with Google, then it is saved.\n" +
+		"Saved logins are encrypted. Restart agy and the App, or T3 Code, after switching.\n" +
 		"Pick targets with --agy, --t3 or --t3=<instance>; Tori remembers your last choice."
 }
 
@@ -194,7 +172,7 @@ func (g *Antigravity) run(env *Env, args ...string) error {
 	return env.runInteractive(exec.Command(bin, args...))
 }
 
-// signIn runs Google's own terminal sign-in. Tori never sees the credentials.
+// signIn runs Google's own terminal sign-in in agy.
 func (g *Antigravity) signIn(env *Env, who string) error {
 	if !g.agyInstalled(env) {
 		return Fail("agy isn't installed. Run `tori g install` first.")
@@ -235,320 +213,6 @@ func (g *Antigravity) find(ref string, accts []store.Slot) (*store.Slot, error) 
 	return nil, nil
 }
 
-func (g *Antigravity) newSlot(env *Env, name string, accts []store.Slot) (store.Slot, error) {
-	n := maxSlotNumber(accts) + 1
-	slot := store.Slot{
-		Number: n,
-		Dir:    store.SlotDir(env.Root, g.Key(), n),
-		Meta:   store.Meta{Alias: name, Added: env.now().Unix()},
-	}
-	if err := store.WriteJSONAtomic(filepath.Join(slot.Dir, "meta.json"), slot.Meta, 0o600, false); err != nil {
-		return store.Slot{}, err
-	}
-	return slot, nil
-}
-
-// setSignedIn marks slot number n as signed in on the given targets and unmarks
-// the other slots there. n == 0 unmarks every account on those targets. Marks on
-// other targets stay as they are.
-func (g *Antigravity) setSignedIn(env *Env, accts []store.Slot, n int, ids []string) error {
-	for _, s := range accts {
-		var raw agyAccount
-		store.ReadJSON(filepath.Join(s.Dir, agyAccountFile), &raw)
-		times := raw.times()
-		for _, id := range ids {
-			if s.Number == n {
-				times[id] = env.now().Unix()
-			} else {
-				delete(times, id)
-			}
-		}
-		acct := agyAccount{}
-		if len(times) > 0 {
-			acct.SignedIn = times
-		}
-		if err := store.WriteJSONAtomic(filepath.Join(s.Dir, agyAccountFile), acct, 0o600, false); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// signInTargets signs in on each target in turn and returns the targets that
-// succeeded. When one fails, the rest are skipped.
-func (g *Antigravity) signInTargets(env *Env, who string) ([]Target, []string, error) {
-	sel, err := g.selection(env)
-	if err != nil {
-		return nil, nil, err
-	}
-	var done []Target
-	var notes []string
-	for _, t := range sel {
-		var err error
-		if t.IsT3() {
-			err = g.signInT3(env, t, who)
-			if err == nil {
-				if who != "" {
-					notes = append(notes, fmt.Sprintf("T3 Code now uses %s. Restart T3 Code or start a new chat.", who))
-				} else {
-					notes = append(notes, "T3 Code is signed in. Restart T3 Code or start a new chat.")
-				}
-			}
-		} else {
-			err = g.signIn(env, who)
-			if err == nil {
-				notes = append(notes, "Restart any open `agy` session to use it.")
-			}
-		}
-		if err != nil {
-			if len(done) > 0 {
-				names := make([]string, len(done))
-				for i, d := range done {
-					names[i] = d.Short
-				}
-				err = Failf("%s (still signed in on: %s)", err.Error(), strings.Join(names, ", "))
-			}
-			return done, notes, err
-		}
-		done = append(done, t)
-	}
-	return done, notes, nil
-}
-
-func targetIDs(ts []Target) []string {
-	out := make([]string, len(ts))
-	for i, t := range ts {
-		out[i] = t.ID
-	}
-	return out
-}
-
-// Login signs in with Google. A name saves the account, or selects a saved one.
-func (g *Antigravity) Login(env *Env, name string) ([]string, error) {
-	accts, err := g.Slots(env)
-	if err != nil {
-		return nil, err
-	}
-	var target *store.Slot
-	who := name
-	if name != "" {
-		if target, err = g.find(name, accts); err != nil {
-			return nil, err
-		}
-		if target != nil {
-			who = g.Label(target.Number, target.Meta)
-		}
-	}
-	done, notes, signErr := g.signInTargets(env, who)
-	if len(done) == 0 {
-		return nil, signErr
-	}
-	ids := targetIDs(done)
-	if name == "" {
-		// Tori can't tell which account this is, so none stays marked there.
-		if err := g.setSignedIn(env, accts, 0, ids); err != nil {
-			return nil, err
-		}
-		if signErr != nil {
-			return nil, signErr
-		}
-		return append([]string{"Signed in. To switch back to this account later, name it: tori g add <name>"}, notes...), nil
-	}
-	verb := "Signed in to"
-	if target == nil {
-		slot, err := g.newSlot(env, name, accts)
-		if err != nil {
-			return nil, err
-		}
-		accts = append(accts, slot)
-		target = &slot
-		verb = "Signed in and added"
-	}
-	if err := g.setSignedIn(env, accts, target.Number, ids); err != nil {
-		return nil, err
-	}
-	ClearUsageCooldown(target.Dir)
-	if signErr != nil {
-		return nil, signErr
-	}
-	return append([]string{fmt.Sprintf("%s slot %d: %s", verb, target.Number, g.Label(target.Number, target.Meta))}, notes...), nil
-}
-
-// Add names the account agy is already signed in to, without a new sign-in.
-func (g *Antigravity) Add(env *Env, args []string) ([]string, error) {
-	if len(args) == 0 || args[0] == "" {
-		return nil, Fail("name the account: tori g add <name>")
-	}
-	if !g.agyInstalled(env) {
-		return nil, Fail("agy isn't installed. Run `tori g install` first.")
-	}
-	accts, err := g.Slots(env)
-	if err != nil {
-		return nil, err
-	}
-	target, err := g.find(args[0], accts)
-	if err != nil {
-		return nil, err
-	}
-	verb := "Marked"
-	if target == nil {
-		slot, err := g.newSlot(env, args[0], accts)
-		if err != nil {
-			return nil, err
-		}
-		accts = append(accts, slot)
-		target = &slot
-		verb = "Added"
-	}
-	if err := g.setSignedIn(env, accts, target.Number, []string{TargetAgy}); err != nil {
-		return nil, err
-	}
-	ClearUsageCooldown(target.Dir)
-	return []string{
-		fmt.Sprintf("%s slot %d: %s", verb, target.Number, g.Label(target.Number, target.Meta)),
-		"Tori assumes agy is signed in to this account now. If it isn't, run `tori g login " + args[0] + "`.",
-	}, nil
-}
-
-// Logout signs out of the chosen targets. agy has no non-interactive sign-out,
-// so it opens agy to run its own /logout. T3 Code signs out through its runtime.
-func (g *Antigravity) Logout(env *Env) ([]string, error) {
-	sel, err := g.selection(env)
-	if err != nil {
-		return nil, err
-	}
-	var done []Target
-	var failure error
-	for _, t := range sel {
-		if t.IsT3() {
-			if err := g.signOutT3(env, t); err != nil {
-				failure = err
-				break
-			}
-		} else {
-			env.say("Opening agy to sign out. If you're still signed in, type /logout.")
-			env.say("Type /exit to come back.\n")
-			if err := g.run(env, "-i", "/logout"); err != nil {
-				failure = Failf("agy exited with an error (%v).", err)
-				break
-			}
-		}
-		done = append(done, t)
-	}
-	if len(done) > 0 {
-		accts, err := g.Slots(env)
-		if err != nil {
-			return nil, err
-		}
-		if err := g.setSignedIn(env, accts, 0, targetIDs(done)); err != nil {
-			return nil, err
-		}
-	}
-	if failure != nil {
-		return nil, failure
-	}
-	if len(sel) == len(g.Targets(env)) {
-		return []string{"Tori no longer marks any Antigravity account as signed in."}, nil
-	}
-	names := make([]string, len(done))
-	for i, d := range done {
-		names[i] = d.Short
-	}
-	return []string{"Signed out of " + strings.Join(names, ", ") + ". Tori no longer marks an account there."}, nil
-}
-
-// Activate switches accounts with a new Google sign-in.
-func (g *Antigravity) Activate(env *Env, slot store.Slot, accts []store.Slot, _ *int) ([]string, error) {
-	done, notes, signErr := g.signInTargets(env, g.Label(slot.Number, slot.Meta))
-	if len(done) > 0 {
-		if err := g.setSignedIn(env, accts, slot.Number, targetIDs(done)); err != nil {
-			return nil, err
-		}
-		ClearUsageCooldown(slot.Dir)
-	}
-	if signErr != nil {
-		return nil, signErr
-	}
-	return notes, nil
-}
-
-// ClearLive is unsupported: only agy itself signs out.
-func (g *Antigravity) ClearLive(*Env) (func() error, error) {
-	return nil, Fail("sign out with `tori g logout`")
-}
-
-// Current returns the account last signed in through Tori on any target. It
-// reads no logins, so a sign-in made directly in agy isn't detected.
-func (g *Antigravity) Current(_ *Env, accts []store.Slot) *int {
-	var best *int
-	var bestAt int64
-	for _, s := range accts {
-		var acct agyAccount
-		if !store.ReadJSON(filepath.Join(s.Dir, agyAccountFile), &acct) {
-			continue
-		}
-		for _, at := range acct.times() {
-			if at > bestAt {
-				n := s.Number
-				best, bestAt = &n, at
-			}
-		}
-	}
-	return best
-}
-
-// SignedInTargets lists the target names the slot was last signed in to.
-func (g *Antigravity) SignedInTargets(env *Env, slot store.Slot) []string {
-	var acct agyAccount
-	store.ReadJSON(filepath.Join(slot.Dir, agyAccountFile), &acct)
-	var ids []string
-	for id := range acct.times() {
-		ids = append(ids, id)
-	}
-	slices.Sort(ids)
-	out := make([]string, len(ids))
-	for i, id := range ids {
-		out[i] = g.targetShort(env, id)
-	}
-	return out
-}
-
-func (g *Antigravity) Status(env *Env) (StatusInfo, error) {
-	if !g.Installed(env) {
-		msg := "Nothing to sign in to. Run `tori g install` for agy, or sign in to Antigravity in T3 Code."
-		if g.t3Pending(env) {
-			msg += " Install Antigravity in T3 Code's settings first."
-		}
-		return StatusInfo{Message: msg}, nil
-	}
-	accts, err := g.Slots(env)
-	if err != nil {
-		return StatusInfo{}, err
-	}
-	cur := g.Current(env, accts)
-	if cur == nil {
-		return StatusInfo{Message: "No account signed in through Tori. Run `tori g login <name>`."}, nil
-	}
-	var label string
-	var where []string
-	for _, s := range accts {
-		if s.Number == *cur {
-			label = g.Label(s.Number, s.Meta)
-			where = g.SignedInTargets(env, s)
-		}
-	}
-	msg := fmt.Sprintf("Current: slot %d (%s), last signed in through Tori", *cur, label)
-	if len(where) > 0 {
-		msg += " on " + strings.Join(where, ", ")
-	}
-	return StatusInfo{
-		LoggedIn:    true,
-		DisplayName: label,
-		ManagedSlot: cur,
-		Message:     msg,
-	}, nil
-}
-
 // LegacyTokenFiles lists token copies left behind by earlier releases.
 func (g *Antigravity) LegacyTokenFiles(env *Env) []string {
 	accts, _ := g.Slots(env)
@@ -573,7 +237,7 @@ func (g *Antigravity) DeleteLegacyTokens(env *Env) (int, error) {
 	for _, s := range accts {
 		marker := filepath.Join(s.Dir, agyAccountFile)
 		if !fileExists(marker) {
-			if err := store.WriteJSONAtomic(marker, agyAccount{}, 0o600, false); err != nil {
+			if err := store.WriteJSONAtomic(marker, map[string]any{}, 0o600, false); err != nil {
 				return 0, err
 			}
 		}
@@ -596,8 +260,8 @@ func (g *Antigravity) Preload(_ *Env, _ store.Slot, cache UsageCache) UsageCache
 // UsageActiveOnly reports that quota exists only for the signed-in account.
 func (g *Antigravity) UsageActiveOnly() bool { return true }
 
-// agyToken is the part of agy's login that quota meters use. Tori doesn't read
-// the refresh token and never renews a login itself.
+// agyToken is the part of agy's login that quota meters use. Quota never
+// renews a login itself.
 type agyToken struct {
 	access     string
 	expiry     time.Time
@@ -626,25 +290,11 @@ func parseAgyToken(raw []byte) (agyToken, bool) {
 }
 
 func (g *Antigravity) liveToken(env *Env) (agyToken, bool) {
-	if env.Keyring != nil {
-		if secret, err := env.Keyring.Get(agyKeyringService, agyKeyringUser); err == nil {
-			if tok, ok := parseAgyToken([]byte(strings.TrimSpace(secret))); ok {
-				return tok, true
-			}
-		}
-	}
-	path := env.getenv("TORI_AGY_CLI_TOKEN")
-	if path == "" {
-		if env.Home == "" {
-			return agyToken{}, false
-		}
-		path = filepath.Join(env.Home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
+	l, ok := g.readAgyLive(env)
+	if !ok {
 		return agyToken{}, false
 	}
-	return parseAgyToken(raw)
+	return parseAgyToken([]byte(strings.TrimSpace(string(l.raw))))
 }
 
 func (g *Antigravity) userAgent(env *Env) string {

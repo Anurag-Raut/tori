@@ -2,9 +2,11 @@ package tui
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -27,11 +29,26 @@ func signInModel(t *testing.T, accounts ...string) (Model, *provider.Env, *[][]s
 	envMap["TORI_AGY_BIN"] = bin
 	ran := &[][]string{}
 	runErr := new(error)
+	// A sign-in leaves a new login in agy's token file; a sign-out removes it.
+	signInCount := 0
+	agySignInAs = ""
+	live := filepath.Join(env.Home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
 	env.RunCommand = func(cmd *exec.Cmd) error {
 		*ran = append(*ran, cmd.Args)
+		if *runErr == nil && slices.Contains(cmd.Args, "/logout") {
+			_ = os.Remove(live)
+		} else if *runErr == nil && slices.Contains(cmd.Args, "--login") {
+			signInCount++
+			who := agySignInAs
+			if who == "" {
+				who = fmt.Sprintf("signin%d", signInCount)
+			}
+			writeAgyLogin(t, env, who)
+		}
 		return *runErr
 	}
 	for _, name := range accounts {
+		writeAgyLogin(t, env, name)
 		if _, err := (&provider.Antigravity{}).Add(env, []string{name}); err != nil {
 			t.Fatal(err)
 		}
@@ -41,6 +58,18 @@ func signInModel(t *testing.T, accounts ...string) (Model, *provider.Env, *[][]s
 		return func() tea.Msg { return fn(c.Run()) }
 	}
 	return m, env, ran, runErr
+}
+
+// agySignInAs names the account the next fake agy sign-in signs in to.
+var agySignInAs string
+
+// writeAgyLogin makes name the account agy is signed in to.
+func writeAgyLogin(t *testing.T, env *provider.Env, name string) {
+	t.Helper()
+	raw := fmt.Sprintf(`{"token":{"refresh_token":"rt-%s","access_token":"at"},"id_token_email":"%s@example.com"}`, name, name)
+	if err := store.WriteBytesAtomic(filepath.Join(env.Home, ".gemini", "antigravity-cli", "antigravity-oauth-token"), []byte(raw), 0o600, false); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func press(t *testing.T, m Model, k tea.KeyMsg) (Model, tea.Cmd) {
@@ -76,21 +105,31 @@ func TestAddSignInProviderNeedsNameThenSignsIn(t *testing.T) {
 		t.Fatalf("ran %q", *ran)
 	}
 	got := agyAccounts(t, env)
-	if len(got) != 1 || got[0].Email != "work" || !got[0].Active {
+	if len(got) != 1 || got[0].Email != "signin1@example.com" || got[0].Alias == nil || *got[0].Alias != "work" || !got[0].Active {
 		t.Fatalf("accounts = %+v", got)
 	}
 }
 
 func TestSwitchSignInProviderChangesOnlyOnSuccess(t *testing.T) {
-	m, env, ran, runErr := signInModel(t, "work", "personal")
+	m, env, ran, runErr := signInModel(t, "work")
+	// An account saved by an older version has a name and no login, so switching signs in.
+	dir := store.SlotDir(env.Root, "antigravity", 2)
+	if err := store.WriteJSONAtomic(filepath.Join(dir, "meta.json"), store.Meta{Alias: "ghost"}, 0o600, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.WriteJSONAtomic(filepath.Join(dir, "account.json"), map[string]any{}, 0o600, false); err != nil {
+		t.Fatal(err)
+	}
+	m.loadLocalData()
+	m.reconcileSelection()
 	var target flatRow
 	for _, r := range m.rows() {
-		if r.provider.Key() == "antigravity" && !r.account.Active {
+		if r.provider.Key() == "antigravity" && r.account != nil && r.account.Number == 2 {
 			target = r
 		}
 	}
 	if target.account == nil {
-		t.Fatal("expected an unmarked account")
+		t.Fatal("expected the ghost account")
 	}
 	before := agyAccounts(t, env)
 
@@ -102,7 +141,7 @@ func TestSwitchSignInProviderChangesOnlyOnSuccess(t *testing.T) {
 	}
 	for i, a := range agyAccounts(t, env) {
 		if a.Active != before[i].Active {
-			t.Fatalf("failed sign-in changed the marked account: %+v", a)
+			t.Fatalf("failed sign-in changed the live account: %+v", a)
 		}
 	}
 	if len(*ran) != 1 {
@@ -110,10 +149,25 @@ func TestSwitchSignInProviderChangesOnlyOnSuccess(t *testing.T) {
 	}
 }
 
+func TestSwitchToSavedLoginStartsNoSignIn(t *testing.T) {
+	m, env, ran, _ := signInModel(t, "work", "personal")
+	m, cmd := m.activateRow(agyRow(t, m, false))
+	m, _ = execCmd(m, cmd)
+	if len(*ran) != 0 {
+		t.Fatalf("a saved login must not sign in: %q", *ran)
+	}
+	for _, a := range agyAccounts(t, env) {
+		if a.Active != (a.Email == "work@example.com") {
+			t.Fatalf("expected work to be live: %+v", a)
+		}
+	}
+	_ = m
+}
+
 func TestRotateAllSkipsSignInProvider(t *testing.T) {
 	m, _, ran, _ := signInModel(t, "work", "personal")
 	msg := rotateAllCmd(m.env, m.providers)().(actionDoneMsg)
-	if len(*ran) != 0 || msg.ok || !strings.Contains(msg.text, "needs a sign-in") {
+	if len(*ran) != 0 || msg.ok || !strings.Contains(msg.text, "isn't rotated") {
 		t.Fatalf("rotate: ran=%q msg=%+v", *ran, msg)
 	}
 }
@@ -134,6 +188,7 @@ func TestAddCanOnlySaveName(t *testing.T) {
 	m, env, ran, _ := signInModel(t)
 	m, _ = m.openSignIn(&provider.Antigravity{})
 	// j and k are part of the name; only the arrows move between choices.
+	writeAgyLogin(t, env, "jkacct")
 	m, _ = press(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("jk")})
 	m, _ = press(t, m, keyType(tea.KeyDown))
 	m, cmd := press(t, m, keyType(tea.KeyEnter))
@@ -142,7 +197,7 @@ func TestAddCanOnlySaveName(t *testing.T) {
 		t.Fatalf("saving a name must not run agy: %q", *ran)
 	}
 	got := agyAccounts(t, env)
-	if len(got) != 1 || got[0].Email != "jk" || !got[0].Active {
+	if len(got) != 1 || got[0].Email != "jkacct@example.com" || got[0].Alias == nil || *got[0].Alias != "jk" || !got[0].Active {
 		t.Fatalf("accounts = %+v", got)
 	}
 }
@@ -223,11 +278,11 @@ func TestSwitchWithoutAgyInstallsThenSignsIn(t *testing.T) {
 	m, cmd := press(t, m, keyType(tea.KeyEnter))
 	next, cmd := m.Update(cmd())
 	m, _ = execCmd(next.(Model), cmd)
-	if len(*ran) != 2 || strings.Join((*ran)[1][1:], " ") != "acp --login" {
-		t.Fatalf("ran %q", *ran)
+	if len(*ran) != 1 {
+		t.Fatalf("only the installer should run, ran %q", *ran)
 	}
 	for _, a := range agyAccounts(t, env) {
-		if a.Active != (a.Email == "work") {
+		if a.Active != (a.Email == "work@example.com") {
 			t.Fatalf("expected work to be marked: %+v", a)
 		}
 	}
@@ -243,6 +298,7 @@ func TestSignedInAccountCanSignInAgainOrOut(t *testing.T) {
 		{1, "-i /logout", false},
 	} {
 		m, env, ran, _ := signInModel(t, "work")
+		agySignInAs = "work"
 		m, _ = m.activateRow(agyRow(t, m, true))
 		if m.dlg.kind != dialogAccount {
 			t.Fatalf("expected the account dialog, kind=%v", m.dlg.kind)
@@ -370,8 +426,8 @@ func TestSwitchAsksWhichTargetsAndRemembers(t *testing.T) {
 		t.Fatalf("expected the sign-in to start, kind=%v", m.dlg.kind)
 	}
 	m, _ = execCmd(m, cmd)
-	if len(*ran) != 1 || strings.Join((*ran)[0][1:], " ") != "acp --login" {
-		t.Fatalf("ran %q", *ran)
+	if len(*ran) != 0 {
+		t.Fatalf("a saved login must not sign in: %q", *ran)
 	}
 	// The choice is remembered: next time only agy is pre-checked.
 	m, _ = m.activateRow(agyRow(t, m, false))
@@ -380,7 +436,7 @@ func TestSwitchAsksWhichTargetsAndRemembers(t *testing.T) {
 	}
 	// Esc cancels without signing in.
 	m, _ = press(t, m, keyType(tea.KeyEsc))
-	if m.dlg.kind != dialogNone || len(*ran) != 1 {
+	if m.dlg.kind != dialogNone || len(*ran) != 0 {
 		t.Fatalf("esc: kind=%v ran=%d", m.dlg.kind, len(*ran))
 	}
 }
@@ -392,7 +448,7 @@ func TestSingleTargetSkipsChecklist(t *testing.T) {
 		t.Fatalf("kind=%v", m.dlg.kind)
 	}
 	execCmd(m, cmd)
-	if len(*ran) != 1 {
+	if len(*ran) != 0 {
 		t.Fatalf("ran %q", *ran)
 	}
 }

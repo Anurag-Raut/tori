@@ -180,6 +180,12 @@ func t3PrepareProfile(env *Env, in t3Instance) (profile, acp, tmp string, err er
 	if profile == "" {
 		return "", "", "", errors.New("can't find T3 Code's data folder")
 	}
+	acp, tmp, err = t3PrepareProfileAt(profile)
+	return
+}
+
+// t3PrepareProfileAt does the same for any profile folder, such as a temporary one.
+func t3PrepareProfileAt(profile string) (acp, tmp string, err error) {
 	acp = filepath.Join(profile, "antigravity-acp")
 	tmp = filepath.Join(acp, "tmp")
 	if err = os.MkdirAll(tmp, 0o700); err != nil {
@@ -198,10 +204,4 @@ func t3PrepareProfile(env *Env, in t3Instance) (profile, acp, tmp string, err er
 		}
 	}
 	return
-}
-
-// t3SignedIn reports whether the runtime wrote its login. It only stats the file.
-func t3SignedIn(profile string) bool {
-	_, err := os.Stat(filepath.Join(profile, "antigravity-acp", "acp_token.json"))
-	return err == nil
 }

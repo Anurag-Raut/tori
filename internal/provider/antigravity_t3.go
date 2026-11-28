@@ -11,10 +11,11 @@ import (
 )
 
 // T3 Code runs Google's own antigravity-acp runtime. Tori starts that runtime
-// the way T3 Code does and lets Google's code write the login. Tori never reads,
-// copies or writes a T3 Code login. The only file access in T3 Code's profile is
-// a stat of acp_token.json, creating folders, and writing the small
-// settings.json (only when it is missing), which holds no secret.
+// the way T3 Code does, in a temporary profile, to sign in. A saved login is
+// written into T3 Code's real profile as <profile>/antigravity-acp/acp_token.json,
+// and the real profile's login is read to save it. Tori also creates the
+// profile's folders and the small settings.json (only when missing), which
+// holds no secret.
 
 const (
 	t3TargetPrefix  = "t3:"

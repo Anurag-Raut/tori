@@ -165,6 +165,9 @@ func NewModel(env *provider.Env) Model {
 	}
 	tuiEnv := *env
 	tuiEnv.Warn = func(string) {}
+	if tuiEnv.Vault != nil {
+		tuiEnv.Vault = tuiEnv.Vault.WithWarn(tuiEnv.Warn)
+	}
 
 	ascii := detectASCII(&tuiEnv)
 	noAnim := detectNoAnim(&tuiEnv)
@@ -631,7 +634,7 @@ func rotateAllCmd(env *provider.Env, providers []provider.Provider) tea.Cmd {
 			}
 		}
 		if rotated == 0 && skipped != "" {
-			return actionDoneMsg{ok: false, text: skipped + " needs a sign-in: select an account", now: now}
+			return actionDoneMsg{ok: false, text: skipped + " isn't rotated: select an account", now: now}
 		}
 		if rotated == 0 {
 			return actionDoneMsg{ok: false, text: "Need at least 2 accounts to rotate", now: now}
@@ -641,7 +644,7 @@ func rotateAllCmd(env *provider.Env, providers []provider.Provider) tea.Cmd {
 		}
 		text := "Rotated all tools"
 		if skipped != "" {
-			text = "Rotated, except " + skipped + " (needs sign-in)"
+			text = "Rotated, except " + skipped
 		}
 		return actionDoneMsg{ok: true, text: text, refresh: true, now: now}
 	}
@@ -1178,7 +1181,7 @@ func (m Model) executeDialogChoice(id string) (tea.Model, tea.Cmd) {
 			})
 		case "signout":
 			return m.withTargets(p, "Sign out of Antigravity", func(m Model, ids []string) (Model, tea.Cmd) {
-				return m, m.signInCmd(p, "Signed out. No account is marked signed in there", func(env *provider.Env) error {
+				return m, m.signInCmd(p, "Signed out.", func(env *provider.Env) error {
 					env.Targets = ids
 					_, err := p.Logout(env)
 					return err

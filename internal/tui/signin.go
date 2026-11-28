@@ -166,11 +166,15 @@ func deleteLegacyCmd(env *provider.Env, p provider.SignInProvider) tea.Cmd {
 	}
 }
 
-// saveNameCmd records name as the signed-in account without a new sign-in.
+// saveNameCmd captures the live login into name without starting a new sign-in.
 func saveNameCmd(env *provider.Env, p provider.SignInProvider, name string) tea.Cmd {
 	return func() tea.Msg {
-		_, err := p.Add(env, []string{name})
-		msg := actionDoneMsg{ok: true, text: fmt.Sprintf("Saved %s as signed in", name), refresh: true, selectKey: p.Key()}
+		out, err := p.Add(env, []string{name})
+		text := fmt.Sprintf("Saved %s", name)
+		if len(out) > 0 {
+			text = out[0]
+		}
+		msg := actionDoneMsg{ok: true, text: text, refresh: true, selectKey: p.Key()}
 		if err != nil {
 			msg.ok = false
 			msg.text = err.Error()

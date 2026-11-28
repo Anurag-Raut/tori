@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -276,16 +277,30 @@ func TestFullCLICRUDAndJSONAndEmptyLast(t *testing.T) {
 	}
 }
 
+// fakeAgySignIn makes an `agy acp --login` leave a login for account n behind.
+func fakeAgySignIn(t *testing.T, env *provider.Env, n int) {
+	t.Helper()
+	raw := fmt.Sprintf(`{"token":{"refresh_token":"rt-%d","access_token":"at"},"id_token_email":"user%d@example.com"}`, n, n)
+	if err := store.WriteBytesAtomic(filepath.Join(env.Home, ".gemini", "antigravity-cli", "antigravity-oauth-token"), []byte(raw), 0o600, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAntigravitySignInCommands(t *testing.T) {
 	env, _ := setupCLIEnv(t, roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		t.Errorf("unexpected request: %s", r.URL)
 		return nil, errors.New("no net")
 	}))
 	var ran [][]string
+	logins := 0
 	env.RunCommand = func(cmd *exec.Cmd) error {
 		ran = append(ran, cmd.Args)
 		if cmd.Args[0] == "bash" {
 			return store.WriteBytesAtomic(filepath.Join(env.Home, ".local", "bin", "agy"), []byte("stub"), 0o700, false)
+		}
+		if cmd.Args[len(cmd.Args)-1] == "--login" {
+			logins++
+			fakeAgySignIn(t, env, logins)
 		}
 		return nil
 	}
@@ -310,16 +325,23 @@ func TestAntigravitySignInCommands(t *testing.T) {
 	if rc, _, errOut := runCmd(env, "", false, "g", "switch"); rc == 0 || !strings.Contains(errOut, "choose the account") {
 		t.Fatalf("bare switch: rc=%d err=%q", rc, errOut)
 	}
+	// The saved login is swapped in with no sign-in.
 	n := len(ran)
+	if rc, out, errOut := runCmd(env, "", false, "g", "switch", "user1@example.com"); rc != 0 || len(ran) != n || !strings.Contains(out, "Restart agy") {
+		t.Fatalf("switch: rc=%d ran=%q out=%q err=%q", rc, ran[n:], out, errOut)
+	}
+	if _, out, _ := runCmd(env, "", false, "g", "list", "--no-usage"); !strings.Contains(out, "* 1: user1@example.com [work]  (agy)") {
+		t.Fatalf("list = %q", out)
+	}
 	_, out, _ = runCmd(env, "", false, "switch")
-	if len(ran) != n || !strings.Contains(out, "Not rotated: switching needs a sign-in") {
+	if len(ran) != n || !strings.Contains(out, "Not rotated: choose an account explicitly") {
 		t.Fatalf("rotate all must not sign in: ran=%q out=%q", ran[n:], out)
 	}
 	if rc, out, _ := runCmd(env, "", false, "g", "help"); rc != 0 || !strings.Contains(out, "tori g cleanup") {
 		t.Fatalf("help: rc=%d out=%q", rc, out)
 	}
 	if rc, _, errOut := runCmd(env, "", false, "g", "logout"); rc != 0 {
-		t.Fatalf("logout: %q", errOut)
+		t.Fatalf("logout: rc=%d %q", rc, errOut)
 	}
 
 	// Old token copies are announced, and deleted only after confirmation.
@@ -410,6 +432,7 @@ func TestTargetFlagsAndInstallOffer(t *testing.T) {
 		if len(ran) == 1 {
 			return store.WriteBytesAtomic(bin, []byte("stub"), 0o700, false)
 		}
+		fakeAgySignIn(t, env, 1)
 		return nil
 	}
 	rc, out, errOut = runCmd(env, "y\n", true, "g", "login", "work")
@@ -434,7 +457,27 @@ func TestTargetFlagsAndInstallOffer(t *testing.T) {
 		t.Fatalf("list = %q", out)
 	}
 	_, out, _ = runCmd(env, "", false, "g", "status")
-	if !strings.Contains(out, "on agy") {
+	if !strings.Contains(out, "live on agy") {
 		t.Fatalf("status = %q", out)
+	}
+}
+
+func TestStartupSealsPlainSavedLogins(t *testing.T) {
+	env, _ := setupCLIEnv(t, nil)
+	path := filepath.Join(env.Root, "codex", "accounts", "1", "auth.json")
+	if err := store.WriteJSONAtomic(path, map[string]any{"tokens": map[string]any{"refresh_token": "rt-legacy-plain"}}, 0o600, false); err != nil {
+		t.Fatal(err)
+	}
+	// Help prints text only and leaves the files alone.
+	runCmd(env, "", false, "help")
+	if raw, _ := os.ReadFile(path); !strings.Contains(string(raw), "rt-legacy-plain") {
+		t.Fatal("help must not touch saved logins")
+	}
+	if rc, _, errOut := runCmd(env, "", false, "status"); rc != 0 {
+		t.Fatalf("status: %q", errOut)
+	}
+	raw, _ := os.ReadFile(path)
+	if strings.Contains(string(raw), "rt-legacy-plain") || !strings.HasPrefix(string(raw), "TORI1") {
+		t.Fatalf("saved login is still plain text: %q", raw)
 	}
 }

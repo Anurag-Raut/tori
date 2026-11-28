@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"bytes"
 	"errors"
 	"io/fs"
 	"net/http"
@@ -8,11 +9,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/zalando/go-keyring"
 
 	"github.com/Anurag-Raut/tori/internal/config"
 	"github.com/Anurag-Raut/tori/internal/store"
@@ -35,7 +39,7 @@ func (k *memKeyring) Get(service, user string) (string, error) {
 	k.gets++
 	v, ok := k.items[service+"\x00"+user]
 	if !ok {
-		return "", errors.New("not found")
+		return "", keyring.ErrNotFound
 	}
 	return v, nil
 }
@@ -57,6 +61,8 @@ func (k *memKeyring) Delete(service, user string) error {
 }
 
 type agyFixture struct {
+	warns   []string
+	onRun   func()
 	env     *Env
 	envMap  map[string]string
 	keyring *memKeyring
@@ -79,8 +85,12 @@ func newAgyFixture(t *testing.T, rt http.RoundTripper) *agyFixture {
 	env.Now = func() time.Time { return f.clock }
 	env.RunCommand = func(cmd *exec.Cmd) error {
 		f.ran = append(f.ran, cmd.Args)
+		if f.runErr == nil && f.onRun != nil {
+			f.onRun()
+		}
 		return f.runErr
 	}
+	env.Warn = func(m string) { f.warns = append(f.warns, m) }
 	return f
 }
 
@@ -181,120 +191,399 @@ func TestAntigravityInstallRunsOfficialInstaller(t *testing.T) {
 	}
 }
 
-func TestAntigravityLoginSwitchLogoutKeepNamesOnly(t *testing.T) {
+// agyLoginJSON is the login agy keeps. The spacing and the trailing newline are
+// deliberate: Tori must write back exactly the bytes it read.
+func agyLoginJSON(rt, email string) string {
+	return "{\"token\": {\"access_token\":\"at-" + rt + "\",\"token_type\":\"Bearer\",\"refresh_token\":\"" + rt +
+		"\",\"expiry\":\"2030-01-01T00:00:00Z\",\"expires_in\":3599},\"auth_method\":\"consumer\",\"id_token_email\":\"" + email + "\"}\n"
+}
+
+const agyKeyringKey = agyKeyringService + "\x00" + agyKeyringUser
+
+func (f *agyFixture) live(t *testing.T) string {
+	t.Helper()
+	return f.keyring.items[agyKeyringKey]
+}
+
+func (f *agyFixture) setLive(raw string) { f.keyring.items[agyKeyringKey] = raw }
+
+func TestAntigravityAddCurrentSwitchViaKeyring(t *testing.T) {
 	f := newAgyFixture(t, nil)
 	g := &Antigravity{}
-	// A login belonging to agy: Tori must never write or delete it.
-	f.keyring.items[agyKeyringService+"\x00"+agyKeyringUser] = `{"token":{"access_token":"a","refresh_token":"r"}}`
+	a, b := agyLoginJSON("rt-alice", "alice@example.com"), agyLoginJSON("rt-bob", "bob@example.com")
 
-	f.login(t, "work")
-	f.login(t, "personal")
-	if want := []string{f.bin, "acp", "--login"}; !reflect.DeepEqual(f.ran[0], want) {
-		t.Fatalf("login ran %q, want %q", f.ran[0], want)
+	f.setLive(a)
+	out, err := g.Add(f.env, nil)
+	if err != nil || !strings.Contains(strings.Join(out, "\n"), "Added slot 1: alice@example.com (agy)") {
+		t.Fatalf("add a: %v %v", out, err)
+	}
+	f.setLive(b)
+	if out, err = g.Add(f.env, []string{"bob-work"}); err != nil || !strings.Contains(strings.Join(out, "\n"), "Added slot 2") {
+		t.Fatalf("add b: %v %v", out, err)
 	}
 	if cur := f.current(t); cur != 2 {
-		t.Fatalf("current = %d, want 2", cur)
+		t.Fatalf("current = %d, want 2 (live)", cur)
+	}
+	// Re-adding updates the same slot instead of making a new one.
+	if out, err = g.Add(f.env, nil); err != nil || !strings.Contains(strings.Join(out, "\n"), "Updated slot 2") {
+		t.Fatalf("re-add: %v %v", out, err)
+	}
+	if slots, _ := g.Slots(f.env); len(slots) != 2 {
+		t.Fatalf("slots = %d", len(slots))
 	}
 
-	// Rotating without naming an account is refused.
-	if _, err := Switch(f.env, g, ""); err == nil || !strings.Contains(err.Error(), "choose the account") {
-		t.Fatalf("expected explicit-account error, got %v", err)
-	}
-	// Switching to the marked account does not start a sign-in.
-	n := len(f.ran)
-	out, err := Switch(f.env, g, "personal")
-	if err != nil || len(f.ran) != n || !strings.Contains(strings.Join(out, "\n"), "tori g login personal") {
-		t.Fatalf("switch to current: out=%v ran=%d err=%v", out, len(f.ran), err)
-	}
-	// A cancelled sign-in leaves the marked account unchanged.
-	f.tick()
-	f.runErr = errors.New("exit status 1")
-	if _, err := Switch(f.env, g, "work"); err == nil || !strings.Contains(err.Error(), "didn't finish") {
-		t.Fatalf("expected sign-in failure, got %v", err)
-	}
-	if _, err := g.Login(f.env, "third"); err == nil {
-		t.Fatal("expected failed login")
-	}
-	if slots, _ := g.Slots(f.env); len(slots) != 2 || f.current(t) != 2 {
-		t.Fatalf("failed sign-in changed accounts: slots=%d current=%d", len(slots), f.current(t))
-	}
-	f.runErr = nil
-	f.tick()
-	if _, err := Switch(f.env, g, "work"); err != nil || f.current(t) != 1 {
-		t.Fatalf("switch: current=%d err=%v", f.current(t), err)
-	}
-	// Signing in again by name reuses the slot.
-	f.login(t, "personal")
-	if slots, _ := g.Slots(f.env); len(slots) != 2 || f.current(t) != 2 {
-		t.Fatalf("relogin: slots=%d current=%d", len(slots), f.current(t))
-	}
-
-	// The marker follows its account when slots are renumbered.
-	slots, _ := g.Slots(f.env)
-	if _, err := Remove(f.env, g, slots[0]); err != nil {
+	// agy rotated bob's token. Switching saves the live copy first.
+	rotated := agyLoginJSON("rt-bob-2", "bob@example.com")
+	f.setLive(rotated)
+	out, err = Switch(f.env, g, "1")
+	if err != nil {
 		t.Fatal(err)
+	}
+	if f.live(t) != a {
+		t.Fatalf("live login is not alice's exact bytes: %q", f.live(t))
+	}
+	if len(f.ran) != 0 {
+		t.Fatalf("a saved login must not start a sign-in: %q", f.ran)
+	}
+	if !strings.Contains(strings.Join(out, "\n"), "Restart agy and the Antigravity App") {
+		t.Fatalf("out = %v", out)
 	}
 	if cur := f.current(t); cur != 1 {
-		t.Fatalf("current after renumbering = %d, want 1", cur)
+		t.Fatalf("current = %d, want 1", cur)
 	}
-
-	if _, err := g.Logout(f.env); err != nil {
+	if got := g.SignedInTargets(f.env, mustSlot(t, g, f.env, 1)); !reflect.DeepEqual(got, []string{"agy"}) {
+		t.Fatalf("live on %v", got)
+	}
+	if got := g.SignedInTargets(f.env, mustSlot(t, g, f.env, 2)); len(got) != 0 {
+		t.Fatalf("bob is not live: %v", got)
+	}
+	if _, err := Switch(f.env, g, "bob-work"); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{f.bin, "-i", "/logout"}; !reflect.DeepEqual(f.ran[len(f.ran)-1], want) {
-		t.Fatalf("logout ran %q, want %q", f.ran[len(f.ran)-1], want)
+	if f.live(t) != rotated {
+		t.Fatalf("bob's rotated login was not kept: %q", f.live(t))
 	}
-	if cur := f.current(t); cur != 0 {
-		t.Fatalf("expected no marked account after logout, got %d", cur)
+	// Switching to the live account is a no-op that keeps the bytes.
+	out, err = Switch(f.env, g, "2")
+	if err != nil || f.live(t) != rotated || !strings.Contains(strings.Join(out, "\n"), "already uses this login") {
+		t.Fatalf("no-op switch: %v %v", out, err)
 	}
 
-	if got, want := storedFiles(t, f.env.Root), []string{"account.json", "meta.json"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("Tori stored %v, want only %v", got, want)
+	// Encrypted at rest, and the key sits in the keyring, not on disk.
+	assertNoPlaintext(t, f.env.Root, "rt-alice", "rt-bob", "at-rt-")
+	if _, ok := f.keyring.items["tori\x00vault-key"]; !ok {
+		t.Fatal("the vault key is not in the keyring")
 	}
-	if f.keyring.gets != 0 || f.keyring.writes != 0 {
-		t.Fatalf("account commands touched the keyring: gets=%d writes=%d", f.keyring.gets, f.keyring.writes)
+	if fileExists(filepath.Join(f.env.Root, "vault.key")) {
+		t.Fatal("a key file exists although the keyring works")
+	}
+	raw, _ := os.ReadFile(filepath.Join(mustSlot(t, g, f.env, 1).Dir, "logins", "agy.enc"))
+	if !vaultSealed(raw) {
+		t.Fatalf("saved login is not sealed: %q", raw)
 	}
 }
 
-func TestAntigravitySignInExplainsHowToCancel(t *testing.T) {
-	for goos, want := range map[string]string{"linux": "Press Ctrl+D to cancel.", "windows": "Press Ctrl+Z, then Enter, to cancel."} {
-		f := newAgyFixture(t, nil)
-		var out strings.Builder
-		f.env.GOOS = goos
-		f.env.Stdout = &out
-		f.envMap["TORI_AGY_BIN"] = f.bin
-		f.login(t, "work")
-		if !strings.Contains(out.String(), want) {
-			t.Fatalf("%s: missing %q in %q", goos, want, out.String())
+func TestAntigravityAppFileOnlyAddAndSwitch(t *testing.T) {
+	f := newAgyFixture(t, nil)
+	f.env.Keyring = nil
+	g := &Antigravity{}
+	app := filepath.Join(f.env.Home, ".gemini", "jetski-standalone-oauth-token")
+	a, b := agyLoginJSON("rt-app-a", "a@example.com"), agyLoginJSON("rt-app-b", "b@example.com")
+	if err := store.WriteBytesAtomic(app, []byte(a), 0o600, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.Add(f.env, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.WriteBytesAtomic(app, []byte(b), 0o600, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.Add(f.env, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Switch(f.env, g, "1"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(app)
+	if err != nil || string(got) != a {
+		t.Fatalf("app file = %q, err = %v", got, err)
+	}
+	if fileExists(filepath.Join(f.env.Home, ".gemini", "antigravity-cli", "antigravity-oauth-token")) {
+		t.Fatal("CLI token file should not be created when only the App file existed")
+	}
+}
+
+func TestMatchProgram(t *testing.T) {
+	cases := []struct {
+		comm    string
+		program string
+		want    bool
+	}{
+		{"T3 Code\n", "t3", true},
+		{"t3-code", "t3", true},
+		{"t3code-helper", "t3", true},
+		{"Antigravity", "antigravity-app", true},
+		{"/Applications/Antigravity.app/Contents/MacOS/Antigravity", "antigravity-app", true},
+		{"/usr/bin/antigravity", "antigravity-app", true},
+		{"antigravity-acp", "antigravity-app", false},
+		{"agy", "antigravity-app", false},
+		{"", "t3", false},
+	}
+	for _, tc := range cases {
+		if got := matchProgram(tc.comm, tc.program); got != tc.want {
+			t.Errorf("matchProgram(%q, %q) = %v, want %v", tc.comm, tc.program, got, tc.want)
 		}
 	}
 }
 
-func TestAntigravityAddNamesWithoutSigningIn(t *testing.T) {
-	f := newAgyFixture(t, nil)
-	g := &Antigravity{}
+func vaultSealed(b []byte) bool { return bytes.HasPrefix(b, []byte("TORI1")) }
 
-	if _, err := g.Add(f.env, nil); err == nil || !strings.Contains(err.Error(), "tori g add <name>") {
-		t.Fatalf("expected name requirement, got %v", err)
+func TestAntigravitySwitchViaTokenFilesKeepsBytes(t *testing.T) {
+	f := newAgyFixture(t, nil)
+	f.env.Keyring = nil // no keyring: agy and the App use their token files
+	g := &Antigravity{}
+	cli := filepath.Join(f.env.Home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
+	app := filepath.Join(f.env.Home, ".gemini", "jetski-standalone-oauth-token")
+	a, b := agyLoginJSON("rt-alice", "alice@example.com"), agyLoginJSON("rt-bob", "bob@example.com")
+	write := func(p, s string) {
+		if err := store.WriteBytesAtomic(p, []byte(s), 0o600, false); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, err := g.Login(f.env, "--oops"); err == nil || len(f.ran) != 0 {
-		t.Fatalf("expected an option to be rejected before sign-in, err=%v ran=%q", err, f.ran)
-	}
-	if _, err := g.Add(f.env, []string{"7"}); err == nil {
-		t.Fatal("expected unknown slot number to be rejected")
-	}
-	f.tick()
-	if _, err := g.Add(f.env, []string{"work"}); err != nil {
+	read := func(p string) string { raw, _ := os.ReadFile(p); return string(raw) }
+
+	write(cli, a)
+	if _, err := g.Add(f.env, nil); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.ran) != 0 || f.current(t) != 1 {
-		t.Fatalf("add ran %q, current=%d", f.ran, f.current(t))
+	write(cli, b)
+	write(app, b)
+	if _, err := g.Add(f.env, nil); err != nil {
+		t.Fatal(err)
 	}
+	if !fileExists(filepath.Join(f.env.Root, "vault.key")) {
+		t.Fatal("expected a key file without a keyring")
+	}
+	if _, err := Switch(f.env, g, "1"); err != nil {
+		t.Fatal(err)
+	}
+	// Written where it was read, and to the App's file because that exists.
+	if read(cli) != a || read(app) != a {
+		t.Fatalf("cli=%q app=%q", read(cli), read(app))
+	}
+	if st, err := os.Stat(cli); err != nil || (runtime.GOOS != "windows" && st.Mode().Perm() != 0o600) {
+		t.Fatalf("mode: %v %v", st, err)
+	}
+	if _, err := Switch(f.env, g, "2"); err != nil {
+		t.Fatal(err)
+	}
+	if read(cli) != b || read(app) != b {
+		t.Fatalf("cli=%q app=%q", read(cli), read(app))
+	}
+	if len(f.ran) != 0 {
+		t.Fatalf("no sign-in expected, ran %q", f.ran)
+	}
+	assertNoPlaintext(t, f.env.Root, "rt-alice", "rt-bob")
+}
 
-	// An unnamed login leaves no account marked.
-	f.login(t, "")
-	if f.current(t) != 0 {
-		t.Fatalf("expected no marked account, got %d", f.current(t))
+func TestAntigravitySwitchWarnsWhenLiveLoginIsNotSaved(t *testing.T) {
+	f := newAgyFixture(t, nil)
+	g := &Antigravity{}
+	f.setLive(agyLoginJSON("rt-alice", "alice@example.com"))
+	if _, err := g.Add(f.env, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.setLive(agyLoginJSON("rt-carol", "carol@example.com"))
+	if _, err := Switch(f.env, g, "1"); err != nil {
+		t.Fatal(err)
+	}
+	if want := "The current agy login isn't saved; run `tori g add` first to keep it."; !slices.Contains(f.warns, want) {
+		t.Fatalf("warnings = %q", f.warns)
+	}
+}
+
+func TestAntigravitySwitchWarnsWhenAppRuns(t *testing.T) {
+	f := newAgyFixture(t, nil)
+	g := &Antigravity{}
+	f.setLive(agyLoginJSON("rt-a", "a@example.com"))
+	_, _ = g.Add(f.env, nil)
+	f.setLive(agyLoginJSON("rt-b", "b@example.com"))
+	_, _ = g.Add(f.env, nil)
+	f.env.ProcessRunning = func(p string) bool { return p == "antigravity-app" }
+	if _, err := Switch(f.env, g, "1"); err != nil {
+		t.Fatal(err)
+	}
+	if want := "The Antigravity App is running; restart it now so it doesn't keep using the old login."; !slices.Contains(f.warns, want) {
+		t.Fatalf("warnings = %q", f.warns)
+	}
+}
+
+func TestAntigravitySwitchSignsInOnlyWithoutSavedLogin(t *testing.T) {
+	f := newAgyFixture(t, nil)
+	g := &Antigravity{}
+	f.setLive(agyLoginJSON("rt-alice", "alice@example.com"))
+	if _, err := g.Add(f.env, nil); err != nil {
+		t.Fatal(err)
+	}
+	// An account saved by an older Tori: a name and no login.
+	old := store.Slot{Number: 2, Dir: store.SlotDir(f.env.Root, g.Key(), 2), Meta: store.Meta{Alias: "old"}}
+	if err := store.WriteJSONAtomic(filepath.Join(old.Dir, "meta.json"), old.Meta, 0o600, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.WriteJSONAtomic(filepath.Join(old.Dir, agyAccountFile), map[string]any{"signedInAt": 5}, 0o600, false); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	f.env.Stdout = &out
+	newLogin := agyLoginJSON("rt-old", "old@example.com")
+	f.onRun = func() { f.setLive(newLogin) }
+
+	// A sign-in that fails changes nothing.
+	f.runErr = errors.New("exit status 1")
+	if _, err := Switch(f.env, g, "old"); err == nil || !strings.Contains(err.Error(), "didn't finish") {
+		t.Fatalf("expected sign-in failure, got %v", err)
+	}
+	f.runErr = nil
+	if _, err := Switch(f.env, g, "old"); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{f.bin, "acp", "--login"}; !reflect.DeepEqual(f.ran[len(f.ran)-1], want) {
+		t.Fatalf("ran %q", f.ran)
+	}
+	n := len(f.ran)
+	slot := mustSlot(t, g, f.env, 2)
+	if slot.Meta.Email != "old@example.com" || slot.Meta.Alias != "old" || slot.Meta.Fingerprints[TargetAgy] == "" {
+		t.Fatalf("the sign-in was not captured: %+v", slot.Meta)
+	}
+	// The next switches are silent swaps.
+	if _, err := Switch(f.env, g, "1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Switch(f.env, g, "old"); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.ran) != n || f.live(t) != newLogin {
+		t.Fatalf("a second sign-in ran (%d) or bytes differ", len(f.ran)-n)
+	}
+	// A sign-in as someone else is refused, and saved nowhere.
+	f.setLive(agyLoginJSON("rt-alice", "alice@example.com"))
+	_ = os.Remove(filepath.Join(slot.Dir, "logins", "agy.enc"))
+	f.onRun = func() { f.setLive(agyLoginJSON("rt-mallory", "mallory@example.com")) }
+	if _, err := Switch(f.env, g, "old"); err == nil || !strings.Contains(err.Error(), "signed in as mallory@example.com, not old@example.com") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestAntigravityLoginSavesAndNamesAccounts(t *testing.T) {
+	f := newAgyFixture(t, nil)
+	g := &Antigravity{}
+	f.onRun = func() { f.setLive(agyLoginJSON("rt-work", "work@example.com")) }
+	out, err := g.Login(f.env, "work")
+	if err != nil || !strings.Contains(strings.Join(out, "\n"), "Added slot 1: work@example.com") {
+		t.Fatalf("login: %v %v", out, err)
+	}
+	if want := []string{f.bin, "acp", "--login"}; !reflect.DeepEqual(f.ran[0], want) {
+		t.Fatalf("ran %q", f.ran)
+	}
+	slot := mustSlot(t, g, f.env, 1)
+	if slot.Meta.Alias != "work" || slot.Meta.Email != "work@example.com" {
+		t.Fatalf("meta = %+v", slot.Meta)
+	}
+	if _, err := g.Login(f.env, "--oops"); err == nil || len(f.ran) != 1 {
+		t.Fatalf("expected an option to be rejected before sign-in, err=%v ran=%q", err, f.ran)
+	}
+	// Signing in again by name reuses the slot, and the same account under a new name too.
+	if _, err := g.Login(f.env, "work"); err != nil {
+		t.Fatal(err)
+	}
+	if slots, _ := g.Slots(f.env); len(slots) != 1 {
+		t.Fatalf("slots = %d", len(slots))
+	}
+	// Another account in the named slot is refused.
+	f.onRun = func() { f.setLive(agyLoginJSON("rt-other", "other@example.com")) }
+	if _, err := g.Login(f.env, "work"); err == nil || !strings.Contains(err.Error(), "not work@example.com") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestAntigravityAddNeedsALogin(t *testing.T) {
+	f := newAgyFixture(t, nil)
+	g := &Antigravity{}
+	if _, err := g.Add(f.env, nil); err == nil || !strings.Contains(err.Error(), "no Antigravity login to save") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := g.Add(f.env, []string{"--oops"}); err == nil {
+		t.Fatal("expected an option to be rejected")
+	}
+	// A login without a refresh token can't be told apart, so it isn't saved.
+	f.setLive(`{"token":{"access_token":"at"}}`)
+	if _, err := g.Add(f.env, nil); err == nil {
+		t.Fatal("expected a login without refresh token to be refused")
+	}
+}
+
+func TestAntigravityLogoutWarnsAndKeepsSavedLogins(t *testing.T) {
+	f := newAgyFixture(t, nil)
+	g := &Antigravity{}
+	f.setLive(agyLoginJSON("rt-a", "a@example.com"))
+	_, _ = g.Add(f.env, nil)
+	if _, err := g.Logout(f.env); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{f.bin, "-i", "/logout"}; !reflect.DeepEqual(f.ran[len(f.ran)-1], want) {
+		t.Fatalf("logout ran %q", f.ran)
+	}
+	if !slices.Contains(f.warns, "Signing out may cancel this login at Google, so its saved copy may stop working.") {
+		t.Fatalf("warnings = %q", f.warns)
+	}
+	if slots, _ := g.Slots(f.env); len(slots) != 1 {
+		t.Fatal("logout must keep the saved account")
+	}
+}
+
+func TestSlotsKeepWorkingAfterRenumbering(t *testing.T) {
+	f := newAgyFixture(t, nil)
+	g := &Antigravity{}
+	a, b := agyLoginJSON("rt-a", "a@example.com"), agyLoginJSON("rt-b", "b@example.com")
+	f.setLive(a)
+	_, _ = g.Add(f.env, nil)
+	f.setLive(b)
+	_, _ = g.Add(f.env, nil)
+	slots, _ := g.Slots(f.env)
+	if _, err := Remove(f.env, g, slots[0]); err != nil {
+		t.Fatal(err)
+	}
+	f.setLive(agyLoginJSON("rt-z", "z@example.com"))
+	_, _ = g.Add(f.env, nil)
+	// b moved to slot 1 and still opens (the sealing name doesn't hold a slot number).
+	if _, err := Switch(f.env, g, "b@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if f.live(t) != b {
+		t.Fatalf("live = %q", f.live(t))
+	}
+}
+
+func TestAntigravityNoSecretsInOutput(t *testing.T) {
+	f := newAgyFixture(t, nil)
+	g := &Antigravity{}
+	var out strings.Builder
+	f.env.Stdout = &out
+	f.setLive(agyLoginJSON("rt-secret-a", "a@example.com"))
+	lines, _ := g.Add(f.env, nil)
+	f.setLive(agyLoginJSON("rt-secret-b", "b@example.com"))
+	more, _ := g.Add(f.env, nil)
+	sw, _ := Switch(f.env, g, "1")
+	all := out.String() + strings.Join(lines, "\n") + strings.Join(more, "\n") + strings.Join(sw, "\n") + strings.Join(f.warns, "\n")
+	for _, s := range []string{"rt-secret", "at-rt-", "vault-key"} {
+		if strings.Contains(all, s) {
+			t.Fatalf("output contains %q:\n%s", s, all)
+		}
+	}
+	for k, v := range f.keyring.items {
+		if strings.HasPrefix(k, "tori\x00") && strings.Contains(all, v) {
+			t.Fatal("the key was printed")
+		}
 	}
 }
 
@@ -368,7 +657,11 @@ func agyQuotaTransport(t *testing.T, email *string, calls *int) http.RoundTrippe
 }
 
 func agyTokenJSON(access string, expiry time.Time) string {
-	return `{"token":{"access_token":"` + access + `","refresh_token":"never-used","expiry":"` +
+	return agyTokenJSONFor(access, "never-used", expiry)
+}
+
+func agyTokenJSONFor(access, refresh string, expiry time.Time) string {
+	return `{"token":{"access_token":"` + access + `","refresh_token":"` + refresh + `","expiry":"` +
 		expiry.Format(time.RFC3339Nano) + `"},"auth_method":"consumer"}`
 }
 
@@ -378,20 +671,26 @@ func TestAntigravityQuotaOnlyForSignedInAccount(t *testing.T) {
 	f := newAgyFixture(t, agyQuotaTransport(t, &email, &calls))
 	g := &Antigravity{}
 	key := agyKeyringService + "\x00" + agyKeyringUser
-	f.keyring.items[key] = agyTokenJSON("live-access", f.clock.Add(2*time.Hour))
-	f.login(t, "work")
-	f.login(t, "personal")
+	f.keyring.items[key] = agyTokenJSONFor("live-access", "rt-work", f.clock.Add(2*time.Hour))
+	if _, err := g.Add(f.env, []string{"work"}); err != nil {
+		t.Fatal(err)
+	}
+	f.keyring.items[key] = agyTokenJSONFor("live-access", "rt-personal", f.clock.Add(2*time.Hour))
+	if _, err := g.Add(f.env, []string{"personal"}); err != nil {
+		t.Fatal(err)
+	}
 	f.tick()
 	if _, err := Switch(f.env, g, "work"); err != nil {
 		t.Fatal(err)
 	}
 
-	// Meters are off by default: no keyring read and no network.
+	// Meters are off by default: no network.
+	writes := f.keyring.writes
 	if _, _, err := Entries(f.env, g, true, false); err != nil {
 		t.Fatal(err)
 	}
-	if calls != 0 || f.keyring.gets != 0 {
-		t.Fatalf("meters off: calls=%d keyring gets=%d", calls, f.keyring.gets)
+	if calls != 0 {
+		t.Fatalf("meters off: calls=%d", calls)
 	}
 
 	if err := config.SetUsage(f.env.Root, []string{"antigravity"}, true); err != nil {
@@ -411,8 +710,8 @@ func TestAntigravityQuotaOnlyForSignedInAccount(t *testing.T) {
 	if entries[1].Usage != nil {
 		t.Fatalf("other account must not be read: %+v", entries[1].Usage)
 	}
-	if f.keyring.writes != 0 {
-		t.Fatalf("quota wrote to the keyring %d times", f.keyring.writes)
+	if f.keyring.writes != writes {
+		t.Fatalf("quota wrote to the keyring %d times", f.keyring.writes-writes)
 	}
 
 	// A different account signed in directly in agy must not be shown as this one.
@@ -438,7 +737,9 @@ func TestAntigravityQuotaNeverRenewsExpiredLogin(t *testing.T) {
 	if err := store.WriteBytesAtomic(tokenFile, []byte(agyTokenJSON("live-access", f.clock.Add(-time.Hour))), 0o600, false); err != nil {
 		t.Fatal(err)
 	}
-	f.login(t, "work")
+	if _, err := g.Add(f.env, []string{"work"}); err != nil {
+		t.Fatal(err)
+	}
 	if err := config.SetUsage(f.env.Root, []string{"antigravity"}, true); err != nil {
 		t.Fatal(err)
 	}

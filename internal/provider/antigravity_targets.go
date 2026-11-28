@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -115,14 +116,27 @@ func (g *Antigravity) Remembered(env *Env) []string {
 	return out
 }
 
-// selection resolves the targets to sign in to: env.Targets, else the
+// selection resolves the targets to switch or sign in to: env.Targets, else the
 // remembered choice, else everything installed. A request is remembered.
 func (g *Antigravity) selection(env *Env) ([]Target, error) {
+	return g.resolveTargets(env, true, true)
+}
+
+// addTargets resolves the targets for `tori g add`: explicit env.Targets if set
+// (without changing the remembered switch choice), else every available target.
+func (g *Antigravity) addTargets(env *Env) ([]Target, error) {
+	return g.resolveTargets(env, false, false)
+}
+
+func (g *Antigravity) resolveTargets(env *Env, useRemembered, remember bool) ([]Target, error) {
 	avail := g.Targets(env)
 	if len(avail) == 0 {
 		return nil, Fail(NoTargetMsg)
 	}
 	if len(env.Targets) == 0 {
+		if !useRemembered {
+			return avail, nil
+		}
 		var out []Target
 		ids := g.Remembered(env)
 		for _, t := range avail {
@@ -172,27 +186,16 @@ func (g *Antigravity) selection(env *Env) ([]Target, error) {
 		}
 		return strings.Compare(a.ID, b.ID)
 	})
-	ids := make([]string, len(out))
-	for i, t := range out {
-		ids[i] = t.ID
-	}
-	if err := config.SetAntigravityTargets(env.Root, ids); err != nil {
-		env.warn("couldn't remember the chosen targets: " + err.Error())
-	}
-	return out, nil
-}
-
-// targetShort names a target ID for lists, even when it is no longer offered.
-func (g *Antigravity) targetShort(env *Env, id string) string {
-	for _, t := range g.Targets(env) {
-		if t.ID == id {
-			return t.Short
+	if remember {
+		ids := make([]string, len(out))
+		for i, t := range out {
+			ids[i] = t.ID
+		}
+		if err := config.SetAntigravityTargets(env.Root, ids); err != nil {
+			env.warn("couldn't remember the chosen targets: " + err.Error())
 		}
 	}
-	if id == TargetAgy {
-		return "agy"
-	}
-	return "T3 Code"
+	return out, nil
 }
 
 func (e *Env) context() context.Context {
@@ -217,12 +220,12 @@ func (e *Env) procEnviron() []string {
 }
 
 // acpHandshake starts the runtime and runs initialize.
-func (g *Antigravity) startT3(env *Env, ctx context.Context, in t3Instance, needLogoutCap bool) (*acpClient, bool, string, error) {
+func (g *Antigravity) startT3(env *Env, ctx context.Context, in t3Instance, profile string) (*acpClient, bool, string, error) {
 	rt, err := t3ResolveRuntime(env, in)
 	if err != nil {
 		return nil, false, "", Fail(err.Error())
 	}
-	profile, acp, tmp, err := t3PrepareProfile(env, in)
+	acp, tmp, err := t3PrepareProfileAt(profile)
 	if err != nil {
 		return nil, false, "", Failf("can't prepare T3 Code's profile folder (%v).", err)
 	}
@@ -291,9 +294,11 @@ func (g *Antigravity) acpFail(err error, doing string) error {
 	return Failf("couldn't %s (%v).", doing, err)
 }
 
-// signInT3 runs Google's sign-in in T3 Code's runtime: sign out first, so the
-// runtime asks for Google again, then authenticate.
-func (g *Antigravity) signInT3(env *Env, t Target, who string) error {
+// signInT3Fresh runs Google's sign-in in T3 Code's runtime, inside a fresh
+// temporary profile, and returns the login the runtime wrote there. T3 Code's
+// real profile is not touched and no logout is called; the caller writes the
+// login into the real profile. The temporary profile is deleted afterwards.
+func (g *Antigravity) signInT3Fresh(env *Env, t Target, who string) ([]byte, error) {
 	ctx, stopSig := signal.NotifyContext(env.context(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stopSig()
 	if who != "" {
@@ -302,39 +307,29 @@ func (g *Antigravity) signInT3(env *Env, t Target, who string) error {
 		env.say("Sign in to Google with the account you want to use in %s.", t.Name)
 	}
 	env.say("Starting Google's sign-in. This can take up to 30 seconds. Press Ctrl+C to cancel.")
-	c, hasLogout, profile, err := g.startT3(env, ctx, t.t3, false)
+	parent := filepath.Join(env.Root, "tmp")
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		return nil, Failf("can't make a temporary folder (%v).", err)
+	}
+	tmp, err := os.MkdirTemp(parent, "t3-")
 	if err != nil {
-		return err
+		return nil, Failf("can't make a temporary folder (%v).", err)
+	}
+	defer os.RemoveAll(tmp)
+	_ = os.Chmod(tmp, 0o700)
+	c, _, _, err := g.startT3(env, ctx, t.t3, tmp)
+	if err != nil {
+		return nil, err
 	}
 	defer c.stop()
-	loggedOut := false
-	signedOutNote := func(err error) error {
-		if loggedOut && err != nil && err.Error() == "Sign-in cancelled." {
-			return Fail("Sign-in cancelled. T3 Code is signed out until you sign in again.")
-		}
-		if loggedOut && err != nil {
-			return Failf("%s T3 Code is signed out until you sign in again.", err.Error())
-		}
-		return err
-	}
-	if hasLogout {
-		if _, err := c.call(ctx, "logout", map[string]any{}, acpLogoutTimeout); err != nil {
-			var rpc *acpError
-			if !errors.As(err, &rpc) {
-				return g.acpFail(err, "sign out of T3 Code first")
-			}
-			// The runtime answered: nothing was signed in.
-		} else {
-			loggedOut = true
-		}
-	}
 	if _, err := c.call(ctx, "authenticate", map[string]any{"methodId": t3AuthOAuth}, acpAuthTimeout); err != nil {
-		return signedOutNote(g.acpFail(err, "finish Google sign-in in T3 Code"))
+		return nil, g.acpFail(err, "finish Google sign-in in T3 Code")
 	}
-	if !t3SignedIn(profile) {
-		return signedOutNote(Fail("Google finished, but T3 Code's runtime saved no login."))
+	raw, err := os.ReadFile(filepath.Join(tmp, "antigravity-acp", "acp_token.json"))
+	if err != nil {
+		return nil, Fail("Google finished, but T3 Code's runtime saved no login.")
 	}
-	return nil
+	return raw, nil
 }
 
 // signOutT3 signs T3 Code's instance out through its own runtime.
@@ -342,7 +337,7 @@ func (g *Antigravity) signOutT3(env *Env, t Target) error {
 	ctx, stopSig := signal.NotifyContext(env.context(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stopSig()
 	env.say("Signing %s out of Google. This can take up to 30 seconds.", t.Name)
-	c, hasLogout, _, err := g.startT3(env, ctx, t.t3, true)
+	c, hasLogout, _, err := g.startT3(env, ctx, t.t3, t3ProfileDir(env, t.t3.ID))
 	if err != nil {
 		return err
 	}

@@ -34,10 +34,11 @@ Per tool: list, status, add [alias], switch [num|email|alias],
           remove <ref> [--yes], alias <ref> <name|--unset>, help
   tori c add Work           tori x add Work         tori g login Work
 
-Antigravity only (Google's own sign-in each time):
+Antigravity only:
+  tori g add [name]         save the logins that are live on agy, the App and T3 Code
   tori g install [--yes]    run Google's official agy installer
-  tori g login [name]       sign in, and save the account under name
-  tori g logout             sign out (agy opens for /logout; T3 Code signs out itself)
+  tori g login [name]       sign in with Google and save the login under name
+  tori g logout             sign out (may cancel the saved login at Google)
   tori g cleanup [--yes]    delete Antigravity tokens saved by older versions
   Targets: --agy (CLI and App), --t3 (all T3 Code instances), --t3=<instance>.
   Without a flag Tori uses your last choice, or every installed target.`
@@ -99,6 +100,12 @@ func Run(env *provider.Env, args []string, version string, ioCfg IO, runTUI func
 	for _, w := range warnings {
 		env.Warn(w)
 	}
+	if !isInfoCommand(args) {
+		// Seal logins an older version saved as plain text.
+		if _, err := provider.MigrateSecrets(env); err != nil {
+			env.Warn("couldn't encrypt every saved login: " + err.Error())
+		}
+	}
 
 	if hasFlag(args, "--ascii") {
 		cloned := *env
@@ -157,7 +164,7 @@ func Run(env *provider.Env, args []string, version string, ioCfg IO, runTUI func
 		}
 		return forEach(env, ioCfg, func(p provider.Provider) error {
 			if _, ok := p.(provider.SignInProvider); ok {
-				fmt.Fprintf(ioCfg.Stdout, "Not rotated: switching needs a sign-in (tori %s switch <account>).\n", p.Short())
+				fmt.Fprintf(ioCfg.Stdout, "Not rotated: choose an account explicitly (tori %s switch <account>).\n", p.Short())
 				return nil
 			}
 			out, err := provider.Switch(env, p, "")
@@ -174,6 +181,21 @@ func Run(env *provider.Env, args []string, version string, ioCfg IO, runTUI func
 		fmt.Fprintln(ioCfg.Stderr, usageText)
 		return 2
 	}
+}
+
+// isInfoCommand reports whether args only print help or the version.
+func isInfoCommand(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	switch args[0] {
+	case "version", "--version", "-v", "help", "-h", "--help":
+		return true
+	}
+	if len(args) >= 2 && (args[1] == "help" || args[1] == "-h" || args[1] == "--help") {
+		return true
+	}
+	return false
 }
 
 func forEach(env *provider.Env, ioCfg IO, fn func(provider.Provider) error) int {
@@ -453,12 +475,8 @@ func runProvider(env *provider.Env, p provider.Provider, argv []string, ioCfg IO
 		if err != nil {
 			return err
 		}
-		saved := "login"
-		if _, ok := p.(provider.SignInProvider); ok {
-			saved = "account name"
-		}
-		ok, err := confirm(fmt.Sprintf("Remove slot %d: %s? This only forgets the saved %s. [y/N] ",
-			slot.Number, p.Label(slot.Number, slot.Meta), saved), yes, ioCfg)
+		ok, err := confirm(fmt.Sprintf("Remove slot %d: %s? This only forgets the saved login. [y/N] ",
+			slot.Number, p.Label(slot.Number, slot.Meta)), yes, ioCfg)
 		if err != nil {
 			return err
 		}
@@ -582,17 +600,17 @@ func signInHelp(p provider.SignInProvider) string {
 %[2]s
 
   tori %[1]s install                  run Google's official agy installer (asks first)
-  tori %[1]s login [name]             sign in with Google, saving the account under name
-  tori %[1]s logout                   sign out (agy opens for /logout; T3 Code signs out itself)
-  tori %[1]s add <name>               name the account agy is already signed in to
-  tori %[1]s switch <num|email|alias> sign in to a saved account
-  tori %[1]s list                     list accounts (* = last signed in through Tori)
-  tori %[1]s status                   show that account and where it is signed in
-  tori %[1]s remove <num|email|alias> forget an account name (asks first; --yes skips)
+  tori %[1]s login [name]             sign in with Google and save the login under name
+  tori %[1]s logout                   sign out (may cancel the saved login at Google)
+  tori %[1]s add [name]               save the logins live on agy, the App and T3 Code
+  tori %[1]s switch <num|email|alias> swap in a saved login (signs in only if none is saved)
+  tori %[1]s list                     list accounts (* = live on agy, else on T3 Code)
+  tori %[1]s status                   show that account and where it is live
+  tori %[1]s remove <num|email|alias> forget a saved account (asks first; --yes skips)
   tori %[1]s alias <ref> <name>       set a short name (--unset to clear)
   tori %[1]s cleanup                  delete tokens saved by older versions (asks first)
 
-Targets for login, logout and switch:
+Targets for add, login, logout and switch:
   --agy        the agy CLI and the Antigravity App (they share one sign-in)
   --t3         every T3 Code Antigravity instance
   --t3=<name>  one T3 Code instance

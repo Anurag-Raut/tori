@@ -79,7 +79,7 @@ func (d *dialogState) close() {
 }
 
 // removingInUse reports whether removing the account affects the live login.
-// Removing a sign-in provider's account only forgets its name.
+// Removing an Antigravity account removes its saved copy without signing out.
 func (d dialogState) removingInUse() bool {
 	if _, ok := d.provider.(provider.SignInProvider); ok {
 		return false
@@ -114,7 +114,7 @@ func (m Model) dialogChoices() []dialogChoice {
 	case dialogAddName:
 		return []dialogChoice{
 			{id: "signin", label: "Sign in with Google"},
-			{id: "save", label: "Already signed in: only save the name"},
+			{id: "save", label: "Already signed in: save the live login"},
 		}
 
 	case dialogInstall:
@@ -344,7 +344,7 @@ func (m Model) buildDialog() (string, []dialogHit, dialogRect) {
 		}
 		lines = append(lines, m.theme.dialogTitle.Render(fmt.Sprintf("Add %s account", toolName)))
 		lines = append(lines, "")
-		addWrapped("Name the account. To sign in, open the link agy prints and paste the code back.", m.theme.text)
+		addWrapped("Name the account, then sign in with Google or save the login that is already live.", m.theme.text)
 		lines = append(lines, "")
 		lines = append(lines, m.theme.dim.Render("Name  ")+m.aliasInput.View())
 		if m.dlg.needName {
@@ -388,7 +388,7 @@ func (m Model) buildDialog() (string, []dialogHit, dialogRect) {
 			lines = append(lines, "")
 			addWrappedPrefix(m.glyphs.warn+" ", "Pick at least one.", m.theme.warn)
 		}
-		hintLine = renderHint("space", "toggle", m.glyphs.keyEnter, "sign in", "esc", "cancel")
+		hintLine = renderHint("space", "toggle", m.glyphs.keyEnter, "confirm", "esc", "cancel")
 
 	case dialogAccount:
 		if m.dlg.account == nil {
@@ -396,9 +396,9 @@ func (m Model) buildDialog() (string, []dialogHit, dialogRect) {
 		}
 		acct := *m.dlg.account
 		lines = append(lines, m.theme.dialogTitle.Render(fitCell(acct.Email, innerW, false)))
-		lines = append(lines, m.theme.dim.Render(fitCell(fmt.Sprintf("Slot %d %s marked signed in", acct.Number, m.glyphs.sep), innerW, false)))
+		lines = append(lines, m.theme.dim.Render(fitCell(fmt.Sprintf("Slot %d %s live", acct.Number, m.glyphs.sep), innerW, false)))
 		lines = append(lines, "")
-		addWrapped("Sign out opens agy (type /logout if you're still signed in, then /exit). T3 Code signs out by itself.", m.theme.dim)
+		addWrapped("Signing out may cancel this login at Google, so its saved copy may stop working. For agy, type /logout then /exit.", m.theme.dim)
 		lines = append(lines, "")
 		renderChoices(m.dialogChoices())
 		hintLine = renderHint(m.glyphs.keyEnter, "choose", "esc", "cancel")

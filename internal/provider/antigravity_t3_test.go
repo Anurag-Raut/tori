@@ -2,6 +2,7 @@ package provider
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -103,8 +105,7 @@ func runFakeACP(mode string) {
 				reply(map[string]any{})
 			default:
 				acp := filepath.Join(os.Getenv("GEMINI_HOME"), "antigravity-acp")
-				// A login Tori must never read: unreadable, with a sentinel body.
-				_ = os.WriteFile(filepath.Join(acp, "acp_token.json"), []byte("SENTINEL-SECRET"), 0o000)
+				_ = os.WriteFile(filepath.Join(acp, "acp_token.json"), t3LoginJSON(os.Getenv("TORI_FAKE_RT")), 0o600)
 				reply(map[string]any{})
 			}
 		default:
@@ -131,7 +132,18 @@ func (s *syncBuilder) String() string {
 	return s.b.String()
 }
 
+// t3LoginJSON is the file T3 Code's runtime writes. The odd spacing and the
+// trailing newline are on purpose: Tori must keep the bytes exactly.
+func t3LoginJSON(rt string) []byte {
+	if rt == "" {
+		rt = "rt-fake-1"
+	}
+	return []byte("{\"client_id\": \"cid\",  \"client_secret\":\"csecret\",\"refresh_token\":\"" + rt +
+		"\",\"token_uri\":\"https://oauth2.googleapis.com/token\",\"scopes\":[\"a\",\"b\"],\"project_id\":\"proj\"}\n")
+}
+
 type t3Fixture struct {
+	rt      string
 	env     *Env
 	envMap  map[string]string
 	t3      string
@@ -157,9 +169,10 @@ func newT3Fixture(t *testing.T, mode string) *t3Fixture {
 	})
 	f.profile = t3ProfileDir(env, "antigravity")
 	env.Stdout = f.out
+	env.DisableNetwork = true
 	env.Executable = func() (string, error) { return "/opt/tori/tori", nil }
 	env.ProcEnviron = func() []string {
-		return append(os.Environ(), "TORI_FAKE_ACP="+f.mode, "TORI_FAKE_LOG="+f.log, "GEMINI_API_KEY=leak")
+		return append(os.Environ(), "TORI_FAKE_ACP="+f.mode, "TORI_FAKE_LOG="+f.log, "TORI_FAKE_RT="+f.rt, "GEMINI_API_KEY=leak")
 	}
 	return f
 }
@@ -482,6 +495,7 @@ func TestAuthURLValidation(t *testing.T) {
 
 func TestT3SignInSwitchesThroughRuntime(t *testing.T) {
 	f := newT3Fixture(t, "ok")
+	f.rt = "rt-work"
 	g := &Antigravity{}
 	if targets := g.Targets(f.env); len(targets) != 1 || targets[0].ID != "t3:antigravity" || targets[0].Label != "T3 Code" {
 		t.Fatalf("targets = %+v", targets)
@@ -490,31 +504,48 @@ func TestT3SignInSwitchesThroughRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("login: %v\n%s", err, f.out.String())
 	}
-	if want := []string{"initialize", "logout", "authenticate"}; !reflect.DeepEqual(f.calls(t), want) {
+	// Signing in never logs out, and happens in a temporary profile.
+	if want := []string{"initialize", "authenticate"}; !reflect.DeepEqual(f.calls(t), want) {
 		t.Fatalf("calls = %v, want %v", f.calls(t), want)
 	}
 	if strings.Count(f.out.String(), fakeAuthURL) != 1 || !strings.Contains(f.out.String(), "If the browser didn't open, open this link:") {
 		t.Fatalf("the link must be printed once:\n%s", f.out.String())
 	}
-	if strings.Contains(f.out.String(), "noisy crash dump") || strings.Contains(strings.Join(out, "\n"), "SENTINEL") || strings.Contains(f.out.String(), "SENTINEL") {
-		t.Fatalf("runtime noise or token content leaked:\n%s", f.out.String())
+	all := f.out.String() + strings.Join(out, "\n")
+	if strings.Contains(all, "noisy crash dump") || strings.Contains(all, "rt-work") || strings.Contains(all, "csecret") {
+		t.Fatalf("runtime noise or a secret leaked:\n%s", all)
 	}
-	if !strings.Contains(strings.Join(out, "\n"), "T3 Code now uses work. Restart T3 Code or start a new chat.") {
+	if !strings.Contains(strings.Join(out, "\n"), "Restart T3 Code or start a new chat.") {
 		t.Fatalf("out = %v", out)
 	}
 	logText, _ := os.ReadFile(f.log)
-	for _, want := range []string{"args=[acp]", "browser=\"'/opt/tori/tori' __open-url %s\"", "force=\"1\"", "gemini_key=\"\"", "home=\"" + f.profile + "\""} {
-		if !strings.Contains(string(logText), want) {
+	tmpHome := string(logText)
+	for _, want := range []string{"args=[acp]", "browser=\"'/opt/tori/tori' __open-url %s\"", "force=\"1\"", "gemini_key=\"\""} {
+		if !strings.Contains(tmpHome, want) {
 			t.Fatalf("runtime saw %s missing in %s", want, logText)
 		}
 	}
-	// Only the instance's profile holds files, and only Google's code wrote the login.
-	if st, err := os.Stat(filepath.Join(f.profile, "antigravity-acp", "acp_token.json")); err != nil || st.Mode().Perm() != 0 {
-		t.Fatalf("token stat: %v", err)
+	if strings.Contains(tmpHome, "home=\""+f.profile+"\"") || !strings.Contains(tmpHome, filepath.Join(f.env.Root, "tmp")) {
+		t.Fatalf("the runtime must run in a temporary profile: %s", logText)
 	}
-	st := g.SignedInTargets(f.env, mustSlot(t, g, f.env, 1))
-	if !reflect.DeepEqual(st, []string{"T3 Code"}) {
-		t.Fatalf("signed in targets = %v", st)
+	if left, _ := os.ReadDir(filepath.Join(f.env.Root, "tmp")); len(left) != 0 {
+		t.Fatalf("temporary profile left behind: %v", left)
+	}
+	// The captured login was written into T3 Code's real profile, byte for byte.
+	live := filepath.Join(f.profile, "antigravity-acp", "acp_token.json")
+	got, err := os.ReadFile(live)
+	if err != nil || !bytes.Equal(got, t3LoginJSON("rt-work")) {
+		t.Fatalf("live login = %q err=%v", got, err)
+	}
+	if st, _ := os.Stat(live); runtime.GOOS != "windows" && st.Mode().Perm() != 0o600 {
+		t.Fatalf("mode = %v", st.Mode().Perm())
+	}
+	slot := mustSlot(t, g, f.env, 1)
+	if saved, has, err := g.savedLogin(f.env, slot, g.Targets(f.env)[0]); err != nil || !has || !bytes.Equal(saved, got) {
+		t.Fatalf("saved login mismatch: has=%v err=%v", has, err)
+	}
+	if st := g.SignedInTargets(f.env, slot); !reflect.DeepEqual(st, []string{"T3 Code"}) {
+		t.Fatalf("live targets = %v", st)
 	}
 	if cur := (&agyFixture{env: f.env}).current(t); cur != 1 {
 		t.Fatalf("current = %d", cur)
@@ -588,7 +619,7 @@ func TestT3InitializeTimeout(t *testing.T) {
 	}
 }
 
-func TestT3CancelSignsOutAndStopsRuntime(t *testing.T) {
+func TestT3CancelStopsRuntimeWithoutLoggingOut(t *testing.T) {
 	f := newT3Fixture(t, "hang")
 	ctx, cancel := context.WithCancel(context.Background())
 	f.env.Ctx = ctx
@@ -603,7 +634,7 @@ func TestT3CancelSignsOutAndStopsRuntime(t *testing.T) {
 		cancel()
 	}()
 	_, err := (&Antigravity{}).Login(f.env, "work")
-	if err == nil || !strings.Contains(err.Error(), "Sign-in cancelled. T3 Code is signed out until you sign in again.") {
+	if err == nil || !strings.Contains(err.Error(), "Sign-in cancelled.") {
 		t.Fatalf("err = %v", err)
 	}
 	logText, _ := os.ReadFile(f.log)
@@ -612,17 +643,15 @@ func TestT3CancelSignsOutAndStopsRuntime(t *testing.T) {
 	}
 }
 
-func TestT3LogoutErrorsAreNotFatalButTimeoutsAre(t *testing.T) {
-	f := newT3Fixture(t, "logouterr")
-	if _, err := (&Antigravity{}).Login(f.env, "work"); err != nil {
-		t.Fatalf("an answered logout error must not stop the sign-in: %v", err)
-	}
-	f = newT3Fixture(t, "nologout")
-	if _, err := (&Antigravity{}).Login(f.env, "work"); err != nil {
-		t.Fatal(err)
-	}
-	if want := []string{"initialize", "authenticate"}; !reflect.DeepEqual(f.calls(t), want) {
-		t.Fatalf("calls = %v, want %v (no logout capability)", f.calls(t), want)
+func TestT3SignInNeverCallsLogout(t *testing.T) {
+	for _, mode := range []string{"ok", "logouterr", "nologout"} {
+		f := newT3Fixture(t, mode)
+		if _, err := (&Antigravity{}).Login(f.env, "work"); err != nil {
+			t.Fatalf("%s: %v", mode, err)
+		}
+		if want := []string{"initialize", "authenticate"}; !reflect.DeepEqual(f.calls(t), want) {
+			t.Fatalf("%s: calls = %v, want %v", mode, f.calls(t), want)
+		}
 	}
 }
 
@@ -634,11 +663,11 @@ func TestT3SignOut(t *testing.T) {
 	}
 	f.env.Targets = []string{TargetT3All}
 	out, err := g.Logout(f.env)
-	if err != nil || !strings.Contains(strings.Join(out, " "), "no longer marks") {
+	if err != nil || !strings.Contains(strings.Join(out, " "), "Signed out of T3 Code") {
 		t.Fatalf("logout: %v %v", out, err)
 	}
-	if cur := (&agyFixture{env: f.env}).current(t); cur != 0 {
-		t.Fatalf("current after sign-out = %d", cur)
+	if want := []string{"initialize", "authenticate", "initialize", "logout"}; !reflect.DeepEqual(f.calls(t), want) {
+		t.Fatalf("calls = %v", f.calls(t))
 	}
 	f = newT3Fixture(t, "nologout")
 	f.env.Targets = []string{TargetT3All}
@@ -754,106 +783,4 @@ func TestNoTargetsAndMissingTargets(t *testing.T) {
 	if _, err := g.Login(f2.env, "work"); err == nil || !strings.Contains(err.Error(), "agy isn't installed") {
 		t.Fatalf("err = %v", err)
 	}
-}
-
-func TestAccountStateMigratesFromSignedInAt(t *testing.T) {
-	f := newAgyFixture(t, nil)
-	g := &Antigravity{}
-	if _, err := g.Add(f.env, []string{"old"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := g.Add(f.env, []string{"newer"}); err != nil {
-		t.Fatal(err)
-	}
-	slots, _ := g.Slots(f.env)
-	// Write the old format by hand.
-	if err := store.WriteJSONAtomic(filepath.Join(slots[0].Dir, agyAccountFile), map[string]any{"signedInAt": 500}, 0o600, false); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.WriteJSONAtomic(filepath.Join(slots[1].Dir, agyAccountFile), map[string]any{}, 0o600, false); err != nil {
-		t.Fatal(err)
-	}
-	if cur := g.Current(f.env, slots); cur == nil || *cur != 1 {
-		t.Fatalf("old marker not read: %v", cur)
-	}
-	if got := g.SignedInTargets(f.env, slots[0]); !reflect.DeepEqual(got, []string{"agy"}) {
-		t.Fatalf("targets = %v", got)
-	}
-	// The next write uses the new format and drops the old key.
-	f.tick()
-	if _, err := Switch(f.env, g, "newer"); err != nil {
-		t.Fatal(err)
-	}
-	var raw map[string]any
-	if !store.ReadJSON(filepath.Join(slots[1].Dir, agyAccountFile), &raw) || raw["signedIn"] == nil || raw["signedInAt"] != nil {
-		t.Fatalf("account.json = %v", raw)
-	}
-	var old map[string]any
-	store.ReadJSON(filepath.Join(slots[0].Dir, agyAccountFile), &old)
-	if old["signedInAt"] != nil || old["signedIn"] != nil {
-		t.Fatalf("the previous account stays marked: %v", old)
-	}
-}
-
-func TestCurrentIsLatestAcrossTargets(t *testing.T) {
-	f := newAgyFixture(t, nil)
-	g := &Antigravity{}
-	_, _ = g.Add(f.env, []string{"a"})
-	f.tick()
-	_, _ = g.Add(f.env, []string{"b"})
-	slots, _ := g.Slots(f.env)
-	f.tick()
-	if err := g.setSignedIn(f.env, slots, 1, []string{"t3:antigravity"}); err != nil {
-		t.Fatal(err)
-	}
-	if cur := g.Current(f.env, slots); cur == nil || *cur != 1 {
-		t.Fatalf("current = %v, want slot 1 (latest sign-in on any target)", cur)
-	}
-	// agy stays marked for b; T3 Code for a.
-	if got := g.SignedInTargets(f.env, mustSlot(t, g, f.env, 2)); !reflect.DeepEqual(got, []string{"agy"}) {
-		t.Fatalf("b = %v", got)
-	}
-	if got := g.SignedInTargets(f.env, mustSlot(t, g, f.env, 1)); !reflect.DeepEqual(got, []string{"T3 Code"}) {
-		t.Fatalf("a = %v", got)
-	}
-}
-
-// Tori's code for T3 Code may stat the login file, never open or read it.
-func TestT3CodeNeverOpensLoginFile(t *testing.T) {
-	files, _ := filepath.Glob("antigravity_t3*.go")
-	more, _ := filepath.Glob("antigravity_targets.go")
-	more2, _ := filepath.Glob("antigravity_acp.go")
-	files = append(append(files, more...), more2...)
-	for _, f := range files {
-		if strings.HasSuffix(f, "_test.go") {
-			continue
-		}
-		raw, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for i, line := range strings.Split(string(raw), "\n") {
-			reads := strings.Contains(line, "os.ReadFile") || strings.Contains(line, "os.Open(") || strings.Contains(line, "os.OpenFile") || strings.Contains(line, "os.Rename") || strings.Contains(line, "os.Remove")
-			if reads && !strings.Contains(line, "settings.json") && !strings.Contains(line, "active.json") && !strings.Contains(line, "settings") {
-				t.Errorf("%s:%d reads or changes a file: %s", f, i+1, strings.TrimSpace(line))
-			}
-			if strings.Contains(line, "acp_token") && !strings.Contains(line, "//") && !strings.Contains(raw2fn(string(raw), i), "os.Stat") {
-				t.Errorf("%s:%d mentions the login file outside a stat: %s", f, i+1, strings.TrimSpace(line))
-			}
-		}
-	}
-}
-
-// raw2fn returns the text of the function around line i, to check what it calls.
-func raw2fn(src string, i int) string {
-	lines := strings.Split(src, "\n")
-	start := i
-	for start > 0 && !strings.HasPrefix(lines[start], "func ") {
-		start--
-	}
-	end := i
-	for end < len(lines)-1 && lines[end] != "}" {
-		end++
-	}
-	return strings.Join(lines[start:end], "\n")
 }
