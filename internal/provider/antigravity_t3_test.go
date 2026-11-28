@@ -98,7 +98,7 @@ func runFakeACP(mode string) {
 			}
 			switch mode {
 			case "hang":
-				select {}
+				time.Sleep(time.Minute)
 			case "exit":
 				os.Exit(3)
 			case "nologin":
@@ -183,9 +183,14 @@ func fakeRuntimeLink(t *testing.T, name string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if runtime.GOOS == "windows" && !strings.HasSuffix(strings.ToLower(name), ".exe") {
+		name += ".exe"
+	}
 	link := filepath.Join(t.TempDir(), name)
 	if err := os.Symlink(exe, link); err != nil {
-		t.Skipf("can't link the fake runtime: %v", err)
+		if lerr := os.Link(exe, link); lerr != nil {
+			t.Skipf("can't link the fake runtime: %v", err)
+		}
 	}
 	return link
 }
@@ -456,7 +461,7 @@ func TestT3ProfileSettingsWrittenOnlyWhenMissing(t *testing.T) {
 	if st, err := os.Stat(tmp); err != nil || !st.IsDir() {
 		t.Fatalf("tmp: %v", err)
 	}
-	if st, _ := os.Stat(profile); st.Mode().Perm() != 0o700 {
+	if st, _ := os.Stat(profile); runtime.GOOS != "windows" && st.Mode().Perm() != 0o700 {
 		t.Fatalf("profile mode = %v", st.Mode().Perm())
 	}
 	custom := []byte(`{"auth":{"type":"oauth-personal"},"gcp":{"project":"p"}}` + "\n")
@@ -525,7 +530,8 @@ func TestT3SignInSwitchesThroughRuntime(t *testing.T) {
 			t.Fatalf("runtime saw %s missing in %s", want, logText)
 		}
 	}
-	if strings.Contains(tmpHome, "home=\""+f.profile+"\"") || !strings.Contains(tmpHome, filepath.Join(f.env.Root, "tmp")) {
+	wantTmp := strings.Trim(fmt.Sprintf("%q", filepath.Join(f.env.Root, "tmp")), "\"")
+	if strings.Contains(tmpHome, fmt.Sprintf("home=%q", f.profile)) || !strings.Contains(tmpHome, wantTmp) {
 		t.Fatalf("the runtime must run in a temporary profile: %s", logText)
 	}
 	if left, _ := os.ReadDir(filepath.Join(f.env.Root, "tmp")); len(left) != 0 {
