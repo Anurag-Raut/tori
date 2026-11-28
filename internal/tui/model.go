@@ -143,6 +143,8 @@ type Model struct {
 
 	dlg        dialogState
 	aliasInput textinput.Model
+	codeInput  textinput.Model     // authorization code in the sign-in dialog
+	auth       *authSession        // the running Google sign-in, if any
 	legacy     map[string][]string // old token files by provider key
 
 	// execTerminal releases the screen to a command; tests replace it.
@@ -195,6 +197,15 @@ func NewModel(env *provider.Env) Model {
 	ti.TextStyle = th.inputText
 	ti.PlaceholderStyle = th.inputPlace
 
+	ci := textinput.New()
+	ci.Prompt = ""
+	ci.Placeholder = "paste code or URL"
+	ci.CharLimit = 0
+	ci.Width = 44
+	ci.Cursor.Style = th.inputCursor
+	ci.TextStyle = th.inputText
+	ci.PlaceholderStyle = th.inputPlace
+
 	now := time.Now()
 	if tuiEnv.Now != nil {
 		now = tuiEnv.Now()
@@ -218,6 +229,7 @@ func NewModel(env *provider.Env) Model {
 		viewport:   vp,
 		dlg:        dialogState{hoverIdx: -1},
 		aliasInput: ti,
+		codeInput:  ci,
 		spinner:    sp,
 		glyphs:     g,
 		theme:      th,
@@ -690,7 +702,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case spinner.TickMsg:
-		if !m.loading || m.glyphs.noAnim {
+		if (!m.loading && !m.signInSpinning()) || m.glyphs.noAnim {
 			return m, nil
 		}
 		var cmd tea.Cmd
@@ -766,12 +778,27 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case installDoneMsg:
 		return m.handleInstallDone(msg)
 
+	case authStepMsg, authURLMsg, authStepDoneMsg, authDoneMsg:
+		return m.handleAuthMsg(msg)
+
 	case tea.MouseMsg:
+		// A sign-in ends only with esc; clicks don't cancel it.
+		if m.dlg.kind == dialogSignIn || (m.auth != nil && m.dlg.kind == dialogNone) {
+			return m, nil
+		}
 		return m.handleMouse(msg)
 
 	case tea.KeyMsg:
 		if key.Matches(msg, m.keys.ForceQuit) {
+			m.cancelAuth()
 			return m, tea.Quit
+		}
+		if m.dlg.kind == dialogSignIn {
+			return m.handleSignInKey(msg)
+		}
+		if m.auth != nil && m.dlg.kind == dialogNone {
+			// A sign-in or switch is still running.
+			return m, nil
 		}
 		if m.dlg.kind != dialogNone {
 			return m.handleDialogKey(msg)
@@ -998,7 +1025,7 @@ func (m Model) activateRow(row flatRow) (Model, tea.Cmd) {
 		num := row.account.Number
 		email := row.account.Email
 		return m.withTargets(sp, "Switch Antigravity to "+email, func(m Model, ids []string) (Model, tea.Cmd) {
-			return m, m.signInCmd(sp, fmt.Sprintf("Switched to %s", email), func(env *provider.Env) error {
+			return m.startAuthFlow(sp, fmt.Sprintf("Switched to %s", email), func(env *provider.Env) error {
 				env.Targets = ids
 				_, err := provider.Switch(env, sp, fmt.Sprintf("%d", num))
 				return err
@@ -1173,7 +1200,7 @@ func (m Model) executeDialogChoice(id string) (tea.Model, tea.Cmd) {
 		switch id {
 		case "signin":
 			return m.withTargets(p, "Sign in Antigravity as "+acct.Email, func(m Model, ids []string) (Model, tea.Cmd) {
-				return m, m.signInCmd(p, fmt.Sprintf("Signed in to %s", acct.Email), func(env *provider.Env) error {
+				return m.startAuthFlow(p, fmt.Sprintf("Signed in to %s", acct.Email), func(env *provider.Env) error {
 					env.Targets = ids
 					_, err := p.Login(env, fmt.Sprintf("%d", acct.Number))
 					return err

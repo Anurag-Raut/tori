@@ -104,15 +104,36 @@ type Env struct {
 	// Targets picks the Antigravity targets to sign in to (see Antigravity.Targets).
 	// Empty means the remembered choice, else every installed target.
 	Targets []string
-	// SignedIn is set when an Antigravity action ran a Google sign-in, so the
-	// picker can keep its summary on screen until the user presses Enter.
-	SignedIn bool
-	// Ctx ends an Antigravity sign-in in T3 Code when cancelled. Nil means Ctrl+C only.
+	// AuthUI lets the TUI handle Google sign-in inside its own dialogs instead of
+	// writing prompts to the terminal. Nil uses CLI terminal prompts.
+	AuthUI AuthUI
+	// OpenBrowser opens a validated Google sign-in URL in the system browser.
+	// Nil disables auto-opening (e.g. in tests).
+	OpenBrowser func(url string) error
+	// Ctx ends an Antigravity sign-in when cancelled. Nil means Ctrl+C only.
 	Ctx context.Context
 	// Executable returns Tori's own path, for the link opener. Nil uses os.Executable.
 	Executable func() (string, error)
 	// ProcEnviron lists the environment given to T3 Code's runtime. Nil uses os.Environ.
 	ProcEnviron func() []string
+}
+
+// AuthStep describes one app's sign-in step in an Antigravity flow.
+type AuthStep struct {
+	Index     int    // 1-based step number
+	Total     int    // total apps needing sign-in
+	Target    Target // target being signed in to
+	Account   string // account alias or email, if known
+	NeedsCode bool   // true when the user must paste an authorization code (agy)
+}
+
+// AuthUI lets an interactive UI (the TUI) present Google sign-in steps and read
+// authorization codes without releasing the terminal screen.
+type AuthUI interface {
+	Step(step AuthStep)
+	OpenURL(url string, opened bool)
+	StepDone(target Target)
+	ReadCode(ctx context.Context) (string, error)
 }
 
 // NewEnv constructs a default Env from process environment variables.
@@ -133,6 +154,7 @@ func NewEnv() *Env {
 		Stdout:         os.Stdout,
 		Stderr:         os.Stderr,
 		RunCommand:     (*exec.Cmd).Run,
+		OpenBrowser:    func(u string) error { return OpenBrowserURL(runtime.GOOS, u) },
 	}
 	e.Warn = func(msg string) {
 		w := e.Stderr
@@ -318,6 +340,8 @@ type TargetedProvider interface {
 	SignInProvider
 	// Targets lists what can be signed in to now.
 	Targets(env *Env) []Target
+	// AllTargets lists every supported target, including uninstalled ones with Unavailable set.
+	AllTargets(env *Env) []Target
 	// Remembered returns the target IDs to pre-check.
 	Remembered(env *Env) []string
 }

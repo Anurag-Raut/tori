@@ -29,6 +29,7 @@ const (
 	dialogRemove
 	dialogMetersOn
 	dialogHelp
+	dialogSignIn
 )
 
 type dialogChoice struct {
@@ -36,6 +37,7 @@ type dialogChoice struct {
 	label       string
 	toolIconKey string // non-empty for provider tool picker choices
 	destructive bool
+	disabled    bool // shown dimmed; choosing it explains why
 }
 
 type dialogHit struct {
@@ -72,6 +74,16 @@ type dialogState struct {
 	title      string
 	pick       func(Model, []string) (Model, tea.Cmd)
 	needTarget bool // Enter was pressed with nothing checked
+	// targetNotice explains why a disabled target can't be picked.
+	targetNotice string
+
+	// The Google sign-in dialog.
+	authStep    provider.AuthStep
+	signInPhase signInPhase
+	authURL     string
+	authOpened  bool // the browser opened by itself
+	showAuthURL bool
+	needCode    bool // Enter was pressed with no code
 }
 
 func (d *dialogState) close() {
@@ -130,7 +142,7 @@ func (m Model) dialogChoices() []dialogChoice {
 			if i < len(m.dlg.checked) && m.dlg.checked[i] {
 				box = "[x]"
 			}
-			out[i] = dialogChoice{id: "target:" + t.ID, label: fmt.Sprintf("%s %-22s %s", box, t.Name, t.Note)}
+			out[i] = dialogChoice{id: "target:" + t.ID, label: fmt.Sprintf("%s %-22s %s", box, t.Name, t.Note), disabled: t.Unavailable != ""}
 		}
 		return out
 
@@ -195,8 +207,11 @@ func (m Model) dialogChoices() []dialogChoice {
 // and its outer bounding rectangle (within the screen below the header).
 func (m Model) buildDialog() (string, []dialogHit, dialogRect) {
 	innerW := 44
-	if m.dlg.kind == dialogTargets {
+	switch m.dlg.kind {
+	case dialogTargets:
 		innerW = 62
+	case dialogSignIn:
+		innerW = 56
 	}
 	maxBoxW := max(26, m.layout.termW-4)
 	if innerW+6 > maxBoxW {
@@ -384,7 +399,10 @@ func (m Model) buildDialog() (string, []dialogHit, dialogRect) {
 		lines = append(lines, m.theme.dialogTitle.Render(fitCell(m.dlg.title, innerW, false)))
 		lines = append(lines, "")
 		renderChoices(m.dialogChoices())
-		if m.dlg.needTarget {
+		if m.dlg.targetNotice != "" {
+			lines = append(lines, "")
+			addWrappedPrefix(m.glyphs.warn+" ", m.dlg.targetNotice, m.theme.warn)
+		} else if m.dlg.needTarget {
 			lines = append(lines, "")
 			addWrappedPrefix(m.glyphs.warn+" ", "Pick at least one.", m.theme.warn)
 		}
@@ -478,6 +496,68 @@ func (m Model) buildDialog() (string, []dialogHit, dialogRect) {
 		renderChoices(m.dialogChoices())
 		hintLine = renderHint(m.glyphs.keyEnter, "choose", "esc", "cancel")
 
+	case dialogSignIn:
+		step := m.dlg.authStep
+		name := step.Target.Name
+		if !step.Target.IsT3() {
+			name = "Antigravity"
+		}
+		title := "Sign in " + m.glyphs.sep + " " + name
+		if step.Total > 1 {
+			title += fmt.Sprintf(" (%d/%d)", step.Index, step.Total)
+		}
+		lines = append(lines, m.theme.dialogTitle.Render(fitCell(title, innerW, false)))
+		if step.Account != "" {
+			lines = append(lines, m.theme.dim.Render(fitCell(step.Account, innerW, false)))
+		}
+		lines = append(lines, "")
+		if m.auth != nil && len(m.auth.done) > 0 {
+			for _, d := range m.auth.done {
+				addWrappedPrefix(m.glyphs.done+" ", d, m.theme.good)
+			}
+			lines = append(lines, "")
+		}
+		spin := m.spinner.View()
+		if m.glyphs.noAnim {
+			spin = m.glyphs.spinStatic
+		}
+		showURL := func() {
+			if !m.dlg.showAuthURL || m.dlg.authURL == "" {
+				return
+			}
+			lines = append(lines, "")
+			for _, part := range strings.Split(ansi.Hardwrap(m.dlg.authURL, innerW, false), "\n") {
+				lines = append(lines, m.theme.dim.Render(part))
+			}
+		}
+		switch m.dlg.signInPhase {
+		case signInNeedCode:
+			if m.dlg.authOpened {
+				addWrapped("Browser opened. Paste the code below.", m.theme.text)
+			} else {
+				addWrapped("Open the link in your browser, then paste the code.", m.theme.text)
+			}
+			showURL()
+			lines = append(lines, "")
+			ci := m.codeInput
+			ci.Width = min(ci.Width, max(10, innerW-7))
+			lines = append(lines, m.theme.dim.Render("Code  ")+ci.View())
+			if m.dlg.needCode {
+				addWrappedPrefix(m.glyphs.warn+" ", "Paste the code first.", m.theme.warn)
+			}
+			hintLine = renderHint(m.glyphs.keyEnter, "submit", "ctrl+o", "open", "ctrl+l", "link", "esc", "cancel")
+		case signInSubmitting:
+			lines = append(lines, m.theme.text.Render(spin+" Signing in..."))
+			hintLine = renderHint("esc", "cancel")
+		case signInBrowser:
+			lines = append(lines, m.theme.text.Render(spin+" Finish sign-in in your browser..."))
+			showURL()
+			hintLine = renderHint("o", "open", "l", "link", "esc", "cancel")
+		default:
+			lines = append(lines, m.theme.text.Render(spin+" Starting sign-in..."))
+			hintLine = renderHint("esc", "cancel")
+		}
+
 	case dialogHelp:
 		lines = append(lines, m.theme.dialogTitle.Render("Keys"))
 		lines = append(lines, "")
@@ -547,6 +627,10 @@ func (m Model) buildDialog() (string, []dialogHit, dialogRect) {
 func (m Model) renderDialogChoice(c dialogChoice, innerW int, selected, hovered bool) string {
 	var st lipgloss.Style
 	switch {
+	case c.disabled && selected:
+		st = m.theme.dialogChoiceHover
+	case c.disabled:
+		st = m.theme.dim
 	case c.destructive && selected:
 		st = m.theme.dialogChoiceBadSel
 	case c.destructive && hovered:

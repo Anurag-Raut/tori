@@ -1,14 +1,20 @@
 package provider
 
 import (
+	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/Anurag-Raut/tori/internal/store"
@@ -58,11 +64,9 @@ func (g *Antigravity) HelpTitle() string {
 	return "Antigravity accounts (agy CLI and App, and T3 Code)"
 }
 func (g *Antigravity) SetupText() string {
-	return "Setup: sign in to Antigravity as account A (agy, the App or T3 Code) -> `tori g add`;\n" +
-		"then sign in as account B -> `tori g add`. Switching swaps the saved login with no sign-in page.\n" +
-		"An account with no saved login for a target signs in once with Google, then it is saved.\n" +
-		"Saved logins are encrypted. Restart agy and the App, or T3 Code, after switching.\n" +
-		"Pick targets with --agy, --t3 or --t3=<instance>; Tori remembers your last choice."
+	return "Setup: sign in as account A (agy, the App or T3 Code) -> `tori g add`; repeat for B.\n" +
+		"Switching swaps encrypted saved logins; a target with none signs in with Google once.\n" +
+		"Restart agy and the App, or T3 Code, after switching."
 }
 
 func (g *Antigravity) Slots(env *Env) ([]store.Slot, error) {
@@ -172,30 +176,172 @@ func (g *Antigravity) run(env *Env, args ...string) error {
 	return env.runInteractive(exec.Command(bin, args...))
 }
 
-// signIn runs Google's own terminal sign-in in agy.
-func (g *Antigravity) signIn(env *Env, who string) error {
-	if !g.agyInstalled(env) {
+// stepTitle is the one-line header for a sign-in step: "[1/2] T3 Code — work".
+func stepTitle(step AuthStep, name string) string {
+	title := name
+	if step.Total > 1 {
+		title = fmt.Sprintf("[%d/%d] %s", step.Index, step.Total, name)
+	}
+	if step.Account != "" {
+		title += " — " + step.Account
+	}
+	return title
+}
+
+// agyStepName names agy in sign-in steps.
+const agyStepName = "Antigravity (agy)"
+
+// signIn runs agy's Google sign-in (`agy acp --login`) with piped streams: Tori
+// finds the sign-in link in its output, opens the browser and hands agy the
+// code the user pastes, in the TUI (env.AuthUI) or the terminal.
+func (g *Antigravity) signIn(env *Env, step AuthStep) error {
+	bin, ok := g.binary(env)
+	if !ok {
 		return Fail("agy isn't installed. Run `tori g install` first.")
 	}
-	env.SignedIn = true
-	if who != "" {
-		env.say("Sign in to Google as %s for the Antigravity CLI & App.", who)
-	} else {
-		env.say("Sign in to Google with the account you want to use in the Antigravity CLI & App.")
+	if env.RunCommand == nil {
+		return Fail("can't run external commands here")
 	}
-	cancel := "Ctrl+D"
-	if env.GOOS == "windows" {
-		cancel = "Ctrl+Z, then Enter,"
+	ctx, stopSig := signal.NotifyContext(env.context(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer stopSig()
+
+	cmd := exec.CommandContext(ctx, bin, "acp", "--login")
+	detach(cmd)
+	cmd.Cancel = func() error { terminateProc(cmd); return nil }
+	cmd.WaitDelay = 2 * time.Second
+	// stdin is a real pipe, so exec starts no copier that Wait would block on
+	// when agy exits before reading anything.
+	stdinR, stdinW, err := os.Pipe()
+	if err != nil {
+		return Failf("can't start agy's sign-in (%v).", err)
 	}
-	env.say("Press %s to cancel.\n", cancel)
-	if err := g.run(env, "acp", "--login"); err != nil {
-		var ue *UserError
-		if errors.As(err, &ue) {
-			return err
+	defer stdinR.Close()
+	var closeOnce sync.Once
+	closeStdin := func() { closeOnce.Do(func() { _ = stdinW.Close() }) }
+	defer closeStdin()
+	stdoutR, stdoutW := io.Pipe()
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdinR, stdoutW, stdoutW
+
+	urlCh := make(chan string, 1)
+	doneCh := make(chan error, 1)
+	scanDone := make(chan struct{})
+	var mu sync.Mutex
+	var lastLine string
+	go func() {
+		defer close(scanDone)
+		sc := bufio.NewScanner(stdoutR)
+		sc.Buffer(make([]byte, 64*1024), 1<<20)
+		sent := false
+		for sc.Scan() {
+			line := strings.TrimSpace(sc.Text())
+			if !sent {
+				if u, ok := validAgyAuthURL(line); ok {
+					urlCh <- u
+					sent = true
+					continue
+				}
+			}
+			if line != "" && !strings.HasPrefix(line, "Open this link") && !strings.HasPrefix(line, "Then paste") {
+				mu.Lock()
+				lastLine = line
+				mu.Unlock()
+			}
 		}
-		return Failf("Google sign-in didn't finish (%v).", err)
+		_, _ = io.Copy(io.Discard, stdoutR)
+	}()
+	go func() {
+		defer stdoutW.Close()
+		doneCh <- env.RunCommand(cmd)
+	}()
+
+	if env.AuthUI != nil {
+		env.AuthUI.Step(step)
+	} else {
+		env.say("%s", stepTitle(step, agyStepName))
+	}
+
+	var runErr error
+	cancelled := false
+	select {
+	case <-ctx.Done():
+		cancelled = true
+	case runErr = <-doneCh:
+		doneCh <- runErr
+	case u := <-urlCh:
+		opened := env.OpenBrowser != nil && env.OpenBrowser(u) == nil
+		code, rerr := g.readCode(ctx, env, u, opened, doneCh)
+		code = strings.TrimSpace(code)
+		if errors.Is(rerr, errAgyExited) {
+			break
+		}
+		if rerr != nil || code == "" || ctx.Err() != nil {
+			cancelled = true
+		} else if _, err := io.WriteString(stdinW, code+"\n"); err != nil {
+			cancelled = ctx.Err() != nil
+		}
+	}
+	closeStdin()
+	runErr = <-doneCh
+	<-scanDone
+	if cancelled || ctx.Err() != nil {
+		return Fail("Sign-in cancelled.")
+	}
+	if runErr != nil {
+		var ue *UserError
+		if errors.As(runErr, &ue) {
+			return runErr
+		}
+		mu.Lock()
+		detail := lastLine
+		mu.Unlock()
+		if detail != "" {
+			return Failf("Google sign-in didn't finish (%v: %s).", runErr, detail)
+		}
+		return Failf("Google sign-in didn't finish (%v).", runErr)
 	}
 	return nil
+}
+
+var errAgyExited = errors.New("agy stopped")
+
+// readCode asks for the authorization code after the sign-in link is known.
+// doneCh is peeked: if agy exits first, reading stops.
+func (g *Antigravity) readCode(ctx context.Context, env *Env, u string, opened bool, doneCh chan error) (string, error) {
+	if env.AuthUI != nil {
+		env.AuthUI.OpenURL(u, opened)
+		return env.AuthUI.ReadCode(ctx)
+	}
+	if env.Stdout != nil {
+		if opened {
+			fmt.Fprint(env.Stdout, "Browser opened. Paste code: ")
+		} else {
+			fmt.Fprintf(env.Stdout, "Open in browser:\n  %s\nPaste code: ", u)
+		}
+	}
+	if env.Stdin == nil {
+		return "", errors.New("no input")
+	}
+	type result struct {
+		line string
+		err  error
+	}
+	lines := make(chan result, 1)
+	go func() {
+		line, err := bufio.NewReader(env.Stdin).ReadString('\n')
+		if err == io.EOF && line != "" {
+			err = nil
+		}
+		lines <- result{line, err}
+	}()
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case err := <-doneCh:
+		doneCh <- err
+		return "", errAgyExited
+	case r := <-lines:
+		return r.line, r.err
+	}
 }
 
 // find returns the saved account matching ref, or nil when ref names a new one.

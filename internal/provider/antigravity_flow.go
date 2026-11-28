@@ -108,10 +108,11 @@ func (g *Antigravity) resaveLive(env *Env, accts *[]store.Slot, t Target) (liveL
 	return l, true
 }
 
-// signInTarget runs Google's sign-in for one target and returns the new login.
-func (g *Antigravity) signInTarget(env *Env, t Target, who string) (liveLogin, error) {
+// signInTarget runs Google's sign-in for step.Target and returns the new login.
+func (g *Antigravity) signInTarget(env *Env, step AuthStep) (liveLogin, error) {
+	t := step.Target
 	if t.IsT3() {
-		raw, err := g.signInT3Fresh(env, t, who)
+		raw, err := g.signInT3Fresh(env, step)
 		if err != nil {
 			return liveLogin{}, err
 		}
@@ -121,7 +122,8 @@ func (g *Antigravity) signInTarget(env *Env, t Target, who string) (liveLogin, e
 		}
 		return l, nil
 	}
-	if err := g.signIn(env, who); err != nil {
+	step.NeedsCode = true
+	if err := g.signIn(env, step); err != nil {
 		return liveLogin{}, err
 	}
 	l, ok := g.readAgyLive(env)
@@ -131,49 +133,24 @@ func (g *Antigravity) signInTarget(env *Env, t Target, who string) (liveLogin, e
 	return l, nil
 }
 
-// targetNames lists targets for the plan line: "A", "A, then B".
-func labelsOf(sel []Target) []string {
-	out := make([]string, len(sel))
-	for i, t := range sel {
-		out[i] = t.Label
+// stepName names a target in sign-in progress lines.
+func stepName(t Target) string {
+	if t.IsT3() {
+		return t.Name
 	}
-	return out
+	return agyStepName
 }
 
-func targetNames(sel []Target) string {
-	names := make([]string, len(sel))
-	for i, t := range sel {
-		names[i] = t.Label
-	}
-	return strings.Join(names, ", then ")
-}
-
-// stepHeader prints a numbered header before each app when several are switched.
-func stepHeader(env *Env, i, n int, t Target) {
-	if n < 2 {
+// signInDone reports one finished sign-in when several are in a row.
+func signInDone(env *Env, total int, t Target) {
+	if total < 2 {
 		return
 	}
-	title := fmt.Sprintf(" Step %d of %d: %s ", i+1, n, t.Label)
-	env.say("\n━━━%s%s", title, strings.Repeat("━", max(3, 60-len([]rune(title)))))
-}
-
-// stepDone prints the result line for one app.
-func stepDone(env *Env, n int, t Target, what string) {
-	if n < 2 {
+	if env.AuthUI != nil {
+		env.AuthUI.StepDone(t)
 		return
 	}
-	env.say("✓ %s: %s", t.Label, what)
-}
-
-// summary prints the closing block when several apps were handled.
-func summary(env *Env, n int, done []string) {
-	if n < 2 || len(done) == 0 {
-		return
-	}
-	env.say("\n━━━ Done %s", strings.Repeat("━", 55))
-	for _, d := range done {
-		env.say("  ✓ %s", d)
-	}
+	env.say("✓ %s saved", stepName(t))
 }
 
 func restartNote(t Target) string {
@@ -218,14 +195,9 @@ func (g *Antigravity) Login(env *Env, name string) ([]string, error) {
 	}
 	var out []string
 	var done []string
-	if len(sel) > 1 {
-		env.say("Signing in to %d apps, one after the other: %s.", len(sel), targetNames(sel))
-		env.say("Each app has its own Google sign-in.")
-	}
 	for i, t := range sel {
-		stepHeader(env, i, len(sel), t)
 		prior, _ := g.resaveLive(env, &accts, t)
-		l, err := g.signInTarget(env, t, who)
+		l, err := g.signInTarget(env, AuthStep{Index: i + 1, Total: len(sel), Target: t, Account: who})
 		if err == nil {
 			var slot store.Slot
 			var lines []string
@@ -238,11 +210,8 @@ func (g *Antigravity) Login(env *Env, name string) ([]string, error) {
 					out = append(out, lines...)
 					out = append(out, restartNote(t))
 					g.warnIfRunning(env, t)
-					stepDone(env, len(sel), t, "signed in and saved")
+					signInDone(env, len(sel), t)
 					done = append(done, t.Short)
-					if i == len(sel)-1 {
-						summary(env, len(sel), labelsOf(sel))
-					}
 					continue
 				}
 			}
@@ -353,14 +322,23 @@ func (g *Antigravity) Activate(env *Env, slot store.Slot, accts []store.Slot, _ 
 	if err != nil {
 		return nil, err
 	}
-	var out []string
-	var done []string
 	who := g.Label(slot.Number, slot.Meta)
-	if len(sel) > 1 {
-		env.say("Switching Antigravity to %s in %d apps, one after the other: %s.", who, len(sel), targetNames(sel))
+	// Count the targets that will need Google, so steps read "1/2" only when
+	// two sign-ins really happen.
+	total := 0
+	for _, t := range sel {
+		if l, ok := g.readLive(env, t); ok {
+			if m := matchSlot(accts, l); m != nil && m.Number == slot.Number {
+				continue
+			}
+		}
+		if _, has, _ := g.savedLogin(env, slot, t); !has {
+			total++
+		}
 	}
-	for i, t := range sel {
-		stepHeader(env, i, len(sel), t)
+	var out []string
+	step := 0
+	for _, t := range sel {
 		prior, hasLive := g.resaveLive(env, &accts, t)
 		cur := slotByNumber(accts, slot.Number)
 		if cur == nil {
@@ -369,8 +347,6 @@ func (g *Antigravity) Activate(env *Env, slot store.Slot, accts []store.Slot, _ 
 		if hasLive {
 			if m := matchSlot(accts, prior); m != nil && m.Number == slot.Number {
 				out = append(out, fmt.Sprintf("%s already uses this login.", t.Short))
-				stepDone(env, len(sel), t, "already on this account")
-				done = append(done, t.Label+": already on "+who)
 				continue
 			}
 		}
@@ -378,17 +354,13 @@ func (g *Antigravity) Activate(env *Env, slot store.Slot, accts []store.Slot, _ 
 		if err != nil {
 			return out, err
 		}
-		what := "switched with the saved login"
 		if has {
 			if err := g.writeLive(env, t, saved, prior); err != nil {
 				return out, err
 			}
 		} else {
-			what = "signed in, saved and switched"
-			if len(sel) > 1 {
-				env.say("No saved %s login for %s yet, so Google's sign-in opens once.", t.Label, who)
-			}
-			l, err := g.signInTarget(env, t, g.Label(cur.Number, cur.Meta))
+			step++
+			l, err := g.signInTarget(env, AuthStep{Index: step, Total: max(total, step), Target: t, Account: who})
 			if err != nil {
 				return out, err
 			}
@@ -404,14 +376,12 @@ func (g *Antigravity) Activate(env *Env, slot store.Slot, accts []store.Slot, _ 
 					return out, err
 				}
 			}
+			signInDone(env, max(total, step), t)
 		}
 		ClearUsageCooldown(cur.Dir)
 		out = append(out, restartNote(t))
 		g.warnIfRunning(env, t)
-		stepDone(env, len(sel), t, what)
-		done = append(done, t.Label+": "+what+" ("+restartNote(t)+")")
 	}
-	summary(env, len(sel), done)
 	return out, nil
 }
 

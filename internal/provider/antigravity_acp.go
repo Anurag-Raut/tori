@@ -58,6 +58,37 @@ func validAuthURL(raw string) (string, bool) {
 	return u.String(), true
 }
 
+// validAgyAuthURL accepts Google's OAuth consent page printed by agy or T3 Code.
+func validAgyAuthURL(raw string) (string, bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme != "https" || u.Host != "accounts.google.com" || u.User != nil {
+		return "", false
+	}
+	if u.Path != "/o/oauth2/auth" && u.Path != "/o/oauth2/v2/auth" {
+		return "", false
+	}
+	return u.String(), true
+}
+
+// OpenBrowserURL opens a validated Google OAuth URL in the system browser.
+func OpenBrowserURL(goos, raw string) error {
+	u, ok := validAgyAuthURL(raw)
+	if !ok {
+		return errors.New("refusing to open a link that isn't Google's sign-in page")
+	}
+	var name string
+	var args []string
+	switch goos {
+	case "darwin":
+		name, args = "open", []string{u}
+	case "windows":
+		name, args = "rundll32", []string{"url.dll,FileProtocolHandler", u}
+	default:
+		name, args = "xdg-open", []string{u}
+	}
+	return exec.Command(name, args...).Start()
+}
+
 // authURLFromLine extracts the sign-in link from a runtime line.
 func authURLFromLine(line string) (string, bool) {
 	i := strings.Index(line, acpAuthPrefix)

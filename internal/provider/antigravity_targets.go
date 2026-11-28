@@ -43,7 +43,10 @@ type Target struct {
 	Name  string // name without the note
 	Note  string // short hint shown next to the name
 	Short string // name used in lists
-	t3    t3Instance
+	// Unavailable says why the target can't be picked (not installed). Empty
+	// for targets that are ready.
+	Unavailable string
+	t3          t3Instance
 }
 
 // IsT3 reports whether the target is a T3 Code instance.
@@ -79,6 +82,28 @@ func (g *Antigravity) Targets(env *Env) []Target {
 		out = append(out, Target{
 			ID: t3TargetID(in.ID), Label: name, Name: name,
 			Note: "restart or start a new chat after", Short: name, t3: in,
+		})
+	}
+	return out
+}
+
+// AllTargets lists Targets plus a disabled entry for agy and for T3 Code when
+// either is missing, so pickers can show what else Tori supports.
+func (g *Antigravity) AllTargets(env *Env) []Target {
+	ready := g.Targets(env)
+	var out []Target
+	if len(ready) == 0 || ready[0].ID != TargetAgy {
+		out = append(out, Target{
+			ID: TargetAgy, Label: "Antigravity CLI & App (agy)", Name: "Antigravity CLI & App",
+			Note: "not installed", Short: "agy",
+			Unavailable: "Not installed - run `tori g install` first.",
+		})
+	}
+	out = append(out, ready...)
+	if !slices.ContainsFunc(ready, Target.IsT3) {
+		out = append(out, Target{
+			ID: TargetT3All, Label: "T3 Code", Name: "T3 Code", Note: "not installed", Short: "T3 Code",
+			Unavailable: "Not installed - enable Antigravity in T3 Code settings.",
 		})
 	}
 	return out
@@ -238,7 +263,10 @@ func (g *Antigravity) startT3(env *Env, ctx context.Context, in t3Instance, prof
 	cmd.Env = t3SpawnEnv(env, env.procEnviron(), rt, profile, tmp, t3BrowserCommand(exe, env.GOOS == "windows"))
 	_ = acp
 	var onURL func(string)
-	if env.Stdout != nil {
+	switch {
+	case env.AuthUI != nil:
+		onURL = func(u string) { env.AuthUI.OpenURL(u, true) }
+	case env.Stdout != nil:
 		onURL = func(u string) {
 			env.say("If the browser didn't open, open this link:\n%s\n", u)
 		}
@@ -298,16 +326,16 @@ func (g *Antigravity) acpFail(err error, doing string) error {
 // temporary profile, and returns the login the runtime wrote there. T3 Code's
 // real profile is not touched and no logout is called; the caller writes the
 // login into the real profile. The temporary profile is deleted afterwards.
-func (g *Antigravity) signInT3Fresh(env *Env, t Target, who string) ([]byte, error) {
+func (g *Antigravity) signInT3Fresh(env *Env, step AuthStep) ([]byte, error) {
 	ctx, stopSig := signal.NotifyContext(env.context(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stopSig()
-	env.SignedIn = true
-	if who != "" {
-		env.say("Sign in to Google as %s for %s.", who, t.Name)
+	t := step.Target
+	if env.AuthUI != nil {
+		env.AuthUI.Step(step)
 	} else {
-		env.say("Sign in to Google with the account you want to use in %s.", t.Name)
+		env.say("%s", stepTitle(step, t.Name))
+		env.say("Waiting for browser sign-in... (Ctrl+C to cancel)")
 	}
-	env.say("Starting Google's sign-in. This can take up to 30 seconds. Press Ctrl+C to cancel.")
 	parent := filepath.Join(env.Root, "tmp")
 	if err := os.MkdirAll(parent, 0o700); err != nil {
 		return nil, Failf("can't make a temporary folder (%v).", err)

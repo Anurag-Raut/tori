@@ -18,30 +18,18 @@ import (
 
 const usageText = `usage: tori [command] [args]
 
-  tori [--ascii]            interactive picker (enter switch, a add, d remove, u meters)
-  tori list                 list accounts for every tool (--no-usage, --refresh, --json)
-  tori usage                show usage meters on/off per tool (Antigravity starts off)
-  tori usage on|off <c|x|g|all> [--yes]   turn meters on (shows a disclaimer first) or off
-  tori status               show the current account for each tool
-  tori switch               rotate Claude Code and Codex to their next account
-  tori c|claude <sub>       Claude Code   (e.g. tori c switch 2)
-  tori x|codex <sub>        Codex         (e.g. tori x switch 2)
-  tori g|a|agy <sub>        Antigravity   (e.g. tori g switch work)
-  tori help                 show this help
-  tori --version            print version
+  tori [--ascii]              picker (enter switch · a add · d remove · u meters)
+  tori list                   accounts per tool (--no-usage, --refresh, --json)
+  tori status                 current account per tool
+  tori usage                  show usage meters per tool (Antigravity starts off)
+  tori usage on|off <c|x|g|all> [--yes]   toggle meters (on shows a disclaimer)
+  tori switch                 rotate Claude Code and Codex to their next account
+  tori c|x|g <sub>            Claude Code / Codex / Antigravity (e.g. tori g switch work)
+  tori help | --version
 
-Per tool: list, status, add [alias], switch [num|email|alias],
-          remove <ref> [--yes], alias <ref> <name|--unset>, help
-  tori c add Work           tori x add Work         tori g login Work
-
-Antigravity only:
-  tori g add [name]         save the logins that are live on agy, the App and T3 Code
-  tori g install [--yes]    run Google's official agy installer
-  tori g login [name]       sign in with Google and save the login under name
-  tori g logout             sign out (may cancel the saved login at Google)
-  tori g cleanup [--yes]    delete Antigravity tokens saved by older versions
-  Targets: --agy (CLI and App), --t3 (all T3 Code instances), --t3=<instance>.
-  Without a flag Tori uses your last choice, or every installed target.`
+Per tool: list, status, add [alias], switch <ref>, remove <ref> [--yes], alias <ref> <name|--unset>
+Antigravity: install, login [name], logout, cleanup — see tori g help
+  Targets: --agy, --t3, --t3=<instance> (default: last choice, else all installed)`
 
 // IO configures streams and TTY state for CLI execution.
 type IO struct {
@@ -599,22 +587,18 @@ func signInHelp(p provider.SignInProvider) string {
 
 %[2]s
 
-  tori %[1]s install                  run Google's official agy installer (asks first)
-  tori %[1]s login [name]             sign in with Google and save the login under name
-  tori %[1]s logout                   sign out (may cancel the saved login at Google)
-  tori %[1]s add [name]               save the logins live on agy, the App and T3 Code
-  tori %[1]s switch <num|email|alias> swap in a saved login (signs in only if none is saved)
-  tori %[1]s list                     list accounts (* = live on agy, else on T3 Code)
-  tori %[1]s status                   show that account and where it is live
-  tori %[1]s remove <num|email|alias> forget a saved account (asks first; --yes skips)
-  tori %[1]s alias <ref> <name>       set a short name (--unset to clear)
-  tori %[1]s cleanup                  delete tokens saved by older versions (asks first)
+  install              run Google's official agy installer (asks first)
+  login [name]         sign in with Google, save as name
+  logout               sign out (may cancel the saved login at Google)
+  add [name]           save the logins live now
+  switch <ref>         swap in a saved login (signs in only if none is saved)
+  list | status        saved accounts / where the current one is live
+  remove <ref>         forget a saved account (--yes skips the question)
+  alias <ref> <name>   set a short name (--unset clears)
+  cleanup              delete tokens saved by older versions (asks first)
 
-Targets for add, login, logout and switch:
-  --agy        the agy CLI and the Antigravity App (they share one sign-in)
-  --t3         every T3 Code Antigravity instance
-  --t3=<name>  one T3 Code instance
-Without a flag Tori uses your last choice, or every installed target.
+Targets: --agy (CLI and App), --t3 (all T3 Code), --t3=<name>. Default: last choice.
+e.g. tori %[1]s login work · tori %[1]s switch work --t3 · tori %[1]s cleanup
 
 %[3]s`, s, p.HelpTitle(), p.SetupText())
 }

@@ -1,9 +1,9 @@
 package tui
 
 import (
-	"bufio"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/key"
@@ -22,19 +22,7 @@ type terminalAction struct {
 func (a *terminalAction) SetStdin(r io.Reader)  { a.env.Stdin = r }
 func (a *terminalAction) SetStdout(w io.Writer) { a.env.Stdout = w }
 func (a *terminalAction) SetStderr(w io.Writer) { a.env.Stderr = w }
-func (a *terminalAction) Run() error {
-	err := a.run(&a.env)
-	// After a Google sign-in, keep the steps and summary on screen until the
-	// user has read them; a plain saved-login swap returns at once.
-	if a.env.SignedIn && a.env.Stdout != nil && a.env.Stdin != nil {
-		if err != nil {
-			fmt.Fprintf(a.env.Stdout, "\n%v\n", err)
-		}
-		fmt.Fprint(a.env.Stdout, "\nPress Enter to go back to Tori.")
-		_, _ = bufio.NewReader(a.env.Stdin).ReadString('\n')
-	}
-	return err
-}
+func (a *terminalAction) Run() error            { return a.run(&a.env) }
 
 // signInCmd hands the terminal to the tool's sign-in and reports the outcome.
 func (m Model) signInCmd(p provider.Provider, success string, run func(env *provider.Env) error) tea.Cmd {
@@ -235,7 +223,7 @@ func (m Model) submitName(id string) (tea.Model, tea.Cmd) {
 		return m, saveNameCmd(m.env, p, name)
 	}
 	return m.withTargets(p, "Sign in Antigravity as "+name, func(m Model, ids []string) (Model, tea.Cmd) {
-		return m, m.signInCmd(p, fmt.Sprintf("Signed in to %s", name), func(env *provider.Env) error {
+		return m.startAuthFlow(p, fmt.Sprintf("Signed in to %s", name), func(env *provider.Env) error {
 			env.Targets = ids
 			_, err := p.Login(env, name)
 			return err
@@ -243,14 +231,15 @@ func (m Model) submitName(id string) (tea.Model, tea.Cmd) {
 	})
 }
 
-// withTargets runs act with the Antigravity targets to sign in to. With several
-// targets it asks first; with one it just goes (nil means the default choice).
+// withTargets runs act with the Antigravity targets to use. It always asks
+// when Tori knows more than one target, showing missing ones disabled; with one
+// it just goes (nil means the default choice).
 func (m Model) withTargets(p provider.SignInProvider, title string, act func(Model, []string) (Model, tea.Cmd)) (Model, tea.Cmd) {
 	tp, ok := p.(provider.TargetedProvider)
 	if !ok {
 		return act(m, nil)
 	}
-	targets := tp.Targets(m.env)
+	targets := tp.AllTargets(m.env)
 	if len(targets) <= 1 {
 		return act(m, nil)
 	}
@@ -262,23 +251,37 @@ func (m Model) withTargets(p provider.SignInProvider, title string, act func(Mod
 	m.dlg.title = title
 	m.dlg.pick = act
 	m.dlg.checked = make([]bool, len(targets))
+	m.dlg.cursor = -1
 	for i, t := range targets {
-		for _, id := range remembered {
-			if id == t.ID {
-				m.dlg.checked[i] = true
-			}
+		if t.Unavailable != "" {
+			continue
 		}
+		if m.dlg.cursor < 0 {
+			m.dlg.cursor = i
+		}
+		m.dlg.checked[i] = slices.Contains(remembered, t.ID)
+	}
+	if m.dlg.cursor < 0 {
+		m.dlg.cursor = 0
 	}
 	return m, nil
 }
 
+// toggleTarget flips the target under the cursor. A missing target can't be
+// checked; its install hint is shown instead.
 func (m Model) toggleTarget() Model {
+	i := m.dlg.cursor
+	if i >= 0 && i < len(m.dlg.targets) && m.dlg.targets[i].Unavailable != "" {
+		m.dlg.targetNotice = m.dlg.targets[i].Unavailable
+		return m
+	}
 	checked := append([]bool(nil), m.dlg.checked...)
-	if i := m.dlg.cursor; i >= 0 && i < len(checked) {
+	if i >= 0 && i < len(checked) {
 		checked[i] = !checked[i]
 	}
 	m.dlg.checked = checked
 	m.dlg.needTarget = false
+	m.dlg.targetNotice = ""
 	return m
 }
 
@@ -290,12 +293,18 @@ func (m Model) handleTargetsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.toggleTarget(), nil
 	case key.Matches(msg, m.keys.Down):
 		m.dlg.cursor = (m.dlg.cursor + 1) % n
+		m.dlg.targetNotice = ""
 	case key.Matches(msg, m.keys.Up):
 		m.dlg.cursor = (m.dlg.cursor - 1 + n) % n
+		m.dlg.targetNotice = ""
 	case key.Matches(msg, m.keys.Switch):
+		if i := m.dlg.cursor; i >= 0 && i < n && m.dlg.targets[i].Unavailable != "" {
+			m.dlg.targetNotice = m.dlg.targets[i].Unavailable
+			return m, nil
+		}
 		var ids []string
 		for i, t := range m.dlg.targets {
-			if m.dlg.checked[i] {
+			if m.dlg.checked[i] && t.Unavailable == "" {
 				ids = append(ids, t.ID)
 			}
 		}

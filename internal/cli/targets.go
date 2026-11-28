@@ -70,9 +70,8 @@ func offerInstall(env *provider.Env, p provider.TargetedProvider, rest []string,
 	if !yes && !ioCfg.IsTTY {
 		return env, provider.Fail(provider.NoTargetMsg)
 	}
-	fmt.Fprintln(ioCfg.Stdout, "No Antigravity app found.")
-	fmt.Fprintln(ioCfg.Stdout, "Using T3 Code? Install Antigravity in T3 Code's settings, then come back. Tori never installs T3 Code.")
-	fmt.Fprintf(ioCfg.Stdout, "To use agy (it also covers the Antigravity App), Tori can run Google's official installer, which may update your shell PATH:\n  %s\n\n", p.InstallCommand(env))
+	fmt.Fprintf(ioCfg.Stdout, "No Antigravity found. Tori can install agy (CLI & App) with Google's installer:\n  %s\n", p.InstallCommand(env))
+	fmt.Fprintln(ioCfg.Stdout, "T3 Code: enable Antigravity in its settings instead. Tori never installs T3 Code.")
 	ok, err := confirm("Install agy now? [y/N] ", yes, ioCfg)
 	if err != nil {
 		return env, err

@@ -6,9 +6,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -96,11 +98,9 @@ func TestAddSignInProviderNeedsNameThenSignsIn(t *testing.T) {
 		t.Fatalf("empty name must keep the dialog open: kind=%v", m.dlg.kind)
 	}
 	m, _ = press(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("work")})
-	m, cmd = press(t, m, keyType(tea.KeyEnter))
-	if m.dlg.kind != dialogNone || cmd == nil {
-		t.Fatalf("expected sign-in to start, kind=%v", m.dlg.kind)
-	}
-	m, _ = execCmd(m, cmd)
+	m, _ = press(t, m, keyType(tea.KeyEnter))
+	m, cmd = confirmTargets(t, m)
+	m = drainAuth(t, m, cmd)
 	if len(*ran) != 1 || strings.Join((*ran)[0][1:], " ") != "acp --login" {
 		t.Fatalf("ran %q", *ran)
 	}
@@ -134,8 +134,9 @@ func TestSwitchSignInProviderChangesOnlyOnSuccess(t *testing.T) {
 	before := agyAccounts(t, env)
 
 	*runErr = errors.New("exit status 1")
-	m, cmd := m.activateRow(target)
-	m, _ = execCmd(m, cmd)
+	m, _ = m.activateRow(target)
+	m, cmd := confirmTargets(t, m)
+	m = drainAuth(t, m, cmd)
 	if m.headerMsg.kind != msgError || !strings.Contains(m.headerMsg.text, "didn't finish") {
 		t.Fatalf("header = %+v", m.headerMsg)
 	}
@@ -151,10 +152,17 @@ func TestSwitchSignInProviderChangesOnlyOnSuccess(t *testing.T) {
 
 func TestSwitchToSavedLoginStartsNoSignIn(t *testing.T) {
 	m, env, ran, _ := signInModel(t, "work", "personal")
-	m, cmd := m.activateRow(agyRow(t, m, false))
-	m, _ = execCmd(m, cmd)
+	m, _ = m.activateRow(agyRow(t, m, false))
+	m, cmd := confirmTargets(t, m)
+	m, opened := drainAuthTracking(t, m, cmd)
 	if len(*ran) != 0 {
 		t.Fatalf("a saved login must not sign in: %q", *ran)
+	}
+	if opened || m.dlg.kind != dialogNone || m.auth != nil {
+		t.Fatalf("a saved-login switch must not open the sign-in dialog (kind=%v)", m.dlg.kind)
+	}
+	if m.headerMsg.kind != msgSuccess || !strings.Contains(m.headerMsg.text, "Switched to work@example.com") {
+		t.Fatalf("header = %+v", m.headerMsg)
 	}
 	for _, a := range agyAccounts(t, env) {
 		if a.Active != (a.Email == "work@example.com") {
@@ -276,8 +284,9 @@ func TestSwitchWithoutAgyInstallsThenSignsIn(t *testing.T) {
 		t.Fatalf("expected the install question, kind=%v", m.dlg.kind)
 	}
 	m, cmd := press(t, m, keyType(tea.KeyEnter))
-	next, cmd := m.Update(cmd())
-	m, _ = execCmd(next.(Model), cmd)
+	next, _ := m.Update(cmd())
+	m, cmd = confirmTargets(t, next.(Model))
+	m = drainAuth(t, m, cmd)
 	if len(*ran) != 1 {
 		t.Fatalf("only the installer should run, ran %q", *ran)
 	}
@@ -306,8 +315,13 @@ func TestSignedInAccountCanSignInAgainOrOut(t *testing.T) {
 		for range tc.downs {
 			m, _ = press(t, m, keyType(tea.KeyDown))
 		}
-		m, cmd := press(t, m, keyType(tea.KeyEnter))
-		m, _ = execCmd(m, cmd)
+		m, _ = press(t, m, keyType(tea.KeyEnter))
+		m, cmd := confirmTargets(t, m)
+		if tc.downs == 0 {
+			m = drainAuth(t, m, cmd)
+		} else {
+			m, _ = execCmd(m, cmd)
+		}
 		if len(*ran) != 1 || strings.Join((*ran)[0][1:], " ") != tc.args {
 			t.Fatalf("ran %q, want %q", *ran, tc.args)
 		}
@@ -370,7 +384,17 @@ func agyRow(t *testing.T, m Model, active bool) flatRow {
 // runtime is a stub that is never started in these tests.
 func withT3Target(t *testing.T, m Model) Model {
 	t.Helper()
+	return withT3Script(t, m, "stub", nil)
+}
+
+// withT3Script adds a T3 Code instance whose runtime is script, and overrides
+// the given environment variables.
+func withT3Script(t *testing.T, m Model, script string, vars map[string]string) Model {
+	t.Helper()
 	envMap := map[string]string{}
+	for k, v := range vars {
+		envMap[k] = v
+	}
 	old := m.env.Environ
 	m.env.Environ = func(k string) string {
 		if v, ok := envMap[k]; ok {
@@ -381,7 +405,7 @@ func withT3Target(t *testing.T, m Model) Model {
 	base := filepath.Join(t.TempDir(), "t3")
 	envMap["T3CODE_HOME"] = base
 	stub := filepath.Join(t.TempDir(), "agy")
-	if err := store.WriteBytesAtomic(stub, []byte("stub"), 0o700, false); err != nil {
+	if err := store.WriteBytesAtomic(stub, []byte(script), 0o700, false); err != nil {
 		t.Fatal(err)
 	}
 	settings := map[string]any{"providerInstances": map[string]any{
@@ -425,7 +449,7 @@ func TestSwitchAsksWhichTargetsAndRemembers(t *testing.T) {
 	if m.dlg.kind != dialogNone || cmd == nil {
 		t.Fatalf("expected the sign-in to start, kind=%v", m.dlg.kind)
 	}
-	m, _ = execCmd(m, cmd)
+	m = drainAuth(t, m, cmd)
 	if len(*ran) != 0 {
 		t.Fatalf("a saved login must not sign in: %q", *ran)
 	}
@@ -441,15 +465,62 @@ func TestSwitchAsksWhichTargetsAndRemembers(t *testing.T) {
 	}
 }
 
-func TestSingleTargetSkipsChecklist(t *testing.T) {
+func TestMissingTargetIsShownDisabled(t *testing.T) {
 	m, _, ran, _ := signInModel(t, "work", "personal")
 	m, cmd := m.activateRow(agyRow(t, m, false))
+	if m.dlg.kind != dialogTargets || cmd != nil {
+		t.Fatalf("the checklist must show T3 Code too, kind=%v", m.dlg.kind)
+	}
+	if len(m.dlg.targets) != 2 || m.dlg.targets[1].Unavailable == "" {
+		t.Fatalf("targets = %+v", m.dlg.targets)
+	}
+	if m.dlg.cursor != 0 || !m.dlg.checked[0] || m.dlg.checked[1] {
+		t.Fatalf("cursor=%d checked=%v", m.dlg.cursor, m.dlg.checked)
+	}
+	view := m.View()
+	for _, want := range []string{"[x] Antigravity CLI & App", "[ ] T3 Code", "not installed"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("missing %q in\n%s", want, view)
+		}
+	}
+	hint := "Not installed - enable Antigravity in T3 Code settings."
+	// Space and Enter on the missing target explain instead of toggling.
+	m, _ = press(t, m, keyType(tea.KeyDown))
+	for _, k := range []tea.KeyMsg{{Type: tea.KeySpace, Runes: []rune(" ")}, keyType(tea.KeyEnter)} {
+		m, cmd = press(t, m, k)
+		if cmd != nil || m.dlg.kind != dialogTargets || m.dlg.checked[1] || m.dlg.targetNotice != hint {
+			t.Fatalf("%v: kind=%v checked=%v notice=%q", k, m.dlg.kind, m.dlg.checked, m.dlg.targetNotice)
+		}
+		if !strings.Contains(m.View(), "enable Antigravity in T3 Code") {
+			t.Fatalf("notice not shown:\n%s", m.View())
+		}
+	}
+	// Moving clears it; a click on the missing target shows it again.
+	m, _ = press(t, m, keyType(tea.KeyUp))
+	if m.dlg.targetNotice != "" {
+		t.Fatalf("notice = %q", m.dlg.targetNotice)
+	}
+	_, hits, _ := m.buildDialog()
+	var hit dialogHit
+	for _, h := range hits {
+		if h.id == "target:"+provider.TargetT3All {
+			hit = h
+		}
+	}
+	next, _ := m.Update(tea.MouseMsg{X: hit.x0 + 1, Y: hit.y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	m = next.(Model)
+	if m.dlg.kind != dialogTargets || m.dlg.checked[1] || m.dlg.targetNotice != hint {
+		t.Fatalf("click: kind=%v checked=%v notice=%q", m.dlg.kind, m.dlg.checked, m.dlg.targetNotice)
+	}
+	// Enter on agy goes.
+	m, _ = press(t, m, keyType(tea.KeyUp))
+	m, cmd = press(t, m, keyType(tea.KeyEnter))
 	if m.dlg.kind != dialogNone || cmd == nil {
 		t.Fatalf("kind=%v", m.dlg.kind)
 	}
-	execCmd(m, cmd)
-	if len(*ran) != 0 {
-		t.Fatalf("ran %q", *ran)
+	m = drainAuth(t, m, cmd)
+	if len(*ran) != 0 || m.headerMsg.kind != msgSuccess {
+		t.Fatalf("ran %q header=%+v", *ran, m.headerMsg)
 	}
 }
 
@@ -489,5 +560,299 @@ func TestNothingInstalledOffersInstallWithT3Hint(t *testing.T) {
 	m, _ = m.openSignIn(&provider.Antigravity{})
 	if m.dlg.kind != dialogInstall {
 		t.Fatalf("add: kind=%v", m.dlg.kind)
+	}
+}
+
+// confirmTargets checks the target checklist is open and presses Enter.
+func confirmTargets(t *testing.T, m Model) (Model, tea.Cmd) {
+	t.Helper()
+	if m.dlg.kind != dialogTargets {
+		t.Fatalf("expected the target checklist, kind=%v", m.dlg.kind)
+	}
+	m, cmd := press(t, m, keyType(tea.KeyEnter))
+	if m.dlg.kind != dialogNone || cmd == nil {
+		t.Fatalf("expected the action to start, kind=%v notice=%q", m.dlg.kind, m.dlg.targetNotice)
+	}
+	return m, cmd
+}
+
+// drainAuth runs cmd, then applies the background sign-in's messages until it
+// finishes or waits for the user.
+func drainAuth(t *testing.T, m Model, cmd tea.Cmd) Model {
+	t.Helper()
+	m, _ = drainAuthTracking(t, m, cmd)
+	return m
+}
+
+// drainAuthTracking is drainAuth that also reports whether the sign-in dialog opened.
+func drainAuthTracking(t *testing.T, m Model, cmd tea.Cmd) (Model, bool) {
+	t.Helper()
+	m, _ = execCmd(m, cmd)
+	opened := m.dlg.kind == dialogSignIn
+	for m.auth != nil {
+		if m.dlg.kind == dialogSignIn && (m.dlg.signInPhase == signInNeedCode || m.dlg.signInPhase == signInBrowser) {
+			return m, true
+		}
+		m = nextAuthMsg(t, m)
+		opened = opened || m.dlg.kind == dialogSignIn
+	}
+	return m, opened
+}
+
+// nextAuthMsg applies one message from the running sign-in.
+func nextAuthMsg(t *testing.T, m Model) Model {
+	t.Helper()
+	select {
+	case msg := <-m.auth.events:
+		next, _ := m.Update(msg)
+		return next.(Model)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the sign-in stalled")
+	}
+	return m
+}
+
+func typeText(t *testing.T, m Model, s string) Model {
+	t.Helper()
+	m, _ = press(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)})
+	return m
+}
+
+const tuiAgyURL = "https://accounts.google.com/o/oauth2/auth?client_id=x&state=agy"
+const tuiT3URL = "https://accounts.google.com/o/oauth2/v2/auth?client_id=x&state=t3"
+
+// scriptedAuth starts an auth flow that drives the dialog like the provider
+// does for agy followed by T3 Code.
+func scriptedAuth(t *testing.T, m Model, gotCode *string, finish <-chan struct{}) (Model, tea.Cmd) {
+	t.Helper()
+	agy := provider.Target{ID: provider.TargetAgy, Name: "Antigravity CLI & App", Short: "agy"}
+	t3 := provider.Target{ID: "t3:antigravity", Name: "T3 Code", Short: "T3 Code"}
+	return m.startAuthFlow(&provider.Antigravity{}, "Switched to work@example.com", func(env *provider.Env) error {
+		ui := env.AuthUI
+		ui.Step(provider.AuthStep{Index: 1, Total: 2, Target: agy, Account: "work@example.com", NeedsCode: true})
+		ui.OpenURL(tuiAgyURL, false)
+		code, err := ui.ReadCode(env.Ctx)
+		if err != nil {
+			return provider.Fail("Sign-in cancelled.")
+		}
+		*gotCode = code
+		ui.StepDone(agy)
+		ui.Step(provider.AuthStep{Index: 2, Total: 2, Target: t3, Account: "work@example.com"})
+		ui.OpenURL(tuiT3URL, true)
+		select {
+		case <-finish:
+		case <-env.Ctx.Done():
+			return provider.Fail("Sign-in cancelled.")
+		}
+		ui.StepDone(t3)
+		return nil
+	})
+}
+
+func TestSignInDialogPastesCodeThenWaitsForBrowser(t *testing.T) {
+	m, _, _, _ := signInModel(t, "work")
+	var browsed []string
+	m.env.OpenBrowser = func(u string) error { browsed = append(browsed, u); return nil }
+	var code string
+	finish := make(chan struct{})
+	m, cmd := scriptedAuth(t, m, &code, finish)
+	m = drainAuth(t, m, cmd)
+
+	if m.dlg.kind != dialogSignIn || m.dlg.signInPhase != signInNeedCode {
+		t.Fatalf("kind=%v phase=%v", m.dlg.kind, m.dlg.signInPhase)
+	}
+	view := m.View()
+	for _, want := range []string{"Sign in " + m.glyphs.sep + " Antigravity (1/2)", "work@example.com",
+		"Open the link in your browser, then paste the code.", "client_id=x", "Code", "paste code or URL", "ctrl+o", "esc cancel"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("missing %q in\n%s", want, view)
+		}
+	}
+	// Keys type into the code box; nothing outside the dialog reacts.
+	next, _ := m.Update(tea.MouseMsg{X: 0, Y: 0, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	m = next.(Model)
+	if m.dlg.kind != dialogSignIn {
+		t.Fatal("a click outside must not close the sign-in")
+	}
+	m, _ = press(t, m, keyType(tea.KeyEnter))
+	if !m.dlg.needCode || !strings.Contains(m.View(), "Paste the code first.") {
+		t.Fatal("an empty code must be refused")
+	}
+	m, _ = press(t, m, keyType(tea.KeyCtrlL))
+	if m.dlg.showAuthURL {
+		t.Fatal("ctrl+l must hide the link")
+	}
+	m, c := press(t, m, keyType(tea.KeyCtrlO))
+	if c == nil {
+		t.Fatal("ctrl+o must open the link")
+	}
+	c()
+	if len(browsed) != 1 || browsed[0] != tuiAgyURL {
+		t.Fatalf("browsed %v", browsed)
+	}
+	m = typeText(t, m, "4/0-qcode")
+	m, _ = press(t, m, keyType(tea.KeyEnter))
+	if m.dlg.signInPhase != signInSubmitting || !strings.Contains(m.View(), "Signing in...") {
+		t.Fatalf("phase=%v\n%s", m.dlg.signInPhase, m.View())
+	}
+
+	// Step 2: T3 Code finishes in the browser.
+	for m.dlg.signInPhase != signInBrowser {
+		m = nextAuthMsg(t, m)
+	}
+	if code != "4/0-qcode" {
+		t.Fatalf("code = %q", code)
+	}
+	view = m.View()
+	for _, want := range []string{"Sign in " + m.glyphs.sep + " T3 Code (2/2)", m.glyphs.done + " Antigravity (agy) saved",
+		"Finish sign-in in your browser...", "o open", "l link"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("missing %q in\n%s", want, view)
+		}
+	}
+	if strings.Contains(view, "state=t3") {
+		t.Fatal("the link stays hidden when the browser opened")
+	}
+	m, _ = press(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("l")})
+	if !strings.Contains(m.View(), "state=t3") {
+		t.Fatal("l must show the link")
+	}
+	// Stray keys don't act while the sign-in runs.
+	m, _ = press(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("q")})
+	if m.dlg.kind != dialogSignIn {
+		t.Fatal("q must not close the sign-in")
+	}
+	close(finish)
+	for m.auth != nil {
+		m = nextAuthMsg(t, m)
+	}
+	if m.dlg.kind != dialogNone || m.headerMsg.kind != msgSuccess || m.headerMsg.text != "Switched to work@example.com" {
+		t.Fatalf("kind=%v header=%+v", m.dlg.kind, m.headerMsg)
+	}
+}
+
+func TestSignInDialogEscCancels(t *testing.T) {
+	m, _, _, _ := signInModel(t, "work")
+	var code string
+	finish := make(chan struct{})
+	defer close(finish)
+	m, cmd := scriptedAuth(t, m, &code, finish)
+	m = drainAuth(t, m, cmd)
+	if m.dlg.kind != dialogSignIn {
+		t.Fatalf("kind=%v", m.dlg.kind)
+	}
+	m = typeText(t, m, "half")
+	m, _ = press(t, m, keyType(tea.KeyEsc))
+	if m.dlg.kind != dialogNone || m.codeInput.Focused() {
+		t.Fatalf("esc: kind=%v", m.dlg.kind)
+	}
+	// Keys wait until the cancelled sign-in has stopped.
+	m, c := press(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})
+	if c != nil || m.dlg.kind != dialogNone {
+		t.Fatalf("stray key acted: kind=%v", m.dlg.kind)
+	}
+	for m.auth != nil {
+		m = nextAuthMsg(t, m)
+	}
+	if code != "" || m.dlg.kind != dialogNone || m.headerMsg.kind != msgError || m.headerMsg.text != "Sign-in cancelled." {
+		t.Fatalf("code=%q kind=%v header=%+v", code, m.dlg.kind, m.headerMsg)
+	}
+}
+
+func TestSignInDialogRealAgyThenT3(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses shell scripts")
+	}
+	m, env, _, _ := signInModel(t, "work")
+	// An account with no saved login for either app signs in to both.
+	dir := store.SlotDir(env.Root, "antigravity", 2)
+	if err := store.WriteJSONAtomic(filepath.Join(dir, "meta.json"), store.Meta{Alias: "ghost"}, 0o600, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.WriteJSONAtomic(filepath.Join(dir, "account.json"), map[string]any{}, 0o600, false); err != nil {
+		t.Fatal(err)
+	}
+	scripts := t.TempDir()
+	gotCode := filepath.Join(scripts, "code")
+	agyLive := filepath.Join(env.Home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
+	agyScript := "#!/bin/sh\n" +
+		"echo 'Sign in:'\n" +
+		"echo '   " + tuiAgyURL + "'\n" +
+		"read code || exit 1\n" +
+		"printf '%s' \"$code\" > '" + gotCode + "'\n" +
+		"printf '%s' '{\"token\":{\"refresh_token\":\"rt-ghost\",\"access_token\":\"at\"},\"id_token_email\":\"ghost@example.com\"}' > '" + agyLive + "'\n"
+	agyBin := filepath.Join(scripts, "agy-login")
+	if err := os.WriteFile(agyBin, []byte(agyScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	goFile := filepath.Join(scripts, "go")
+	t3Script := "#!/bin/sh\n" +
+		"while IFS= read -r line; do\n" +
+		"  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n" +
+		"  case \"$line\" in\n" +
+		"  *'\"initialize\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"protocolVersion\":1,\"authMethods\":[{\"id\":\"oauth-personal\"}]}}\\n' \"$id\" ;;\n" +
+		"  *'\"authenticate\"'*)\n" +
+		"    echo 'Open the following link to authenticate the ACP server: " + tuiT3URL + "' >&2\n" +
+		"    while [ ! -f '" + goFile + "' ]; do sleep 0.05; done\n" +
+		"    mkdir -p antigravity-acp\n" +
+		"    printf '%s' '{\"client_id\":\"cid\",\"client_secret\":\"cs\",\"refresh_token\":\"rt-t3-ghost\"}' > antigravity-acp/acp_token.json\n" +
+		"    printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{}}\\n' \"$id\" ;;\n" +
+		"  esac\n" +
+		"done\n"
+	m = withT3Script(t, m, t3Script, map[string]string{"TORI_AGY_BIN": agyBin})
+	m.env.RunCommand = (*exec.Cmd).Run
+	m.env.ProcessRunning = func(string) bool { return false }
+	m.env.OpenBrowser = func(string) error { return nil }
+	m.loadLocalData()
+	m.reconcileSelection()
+
+	var ghost flatRow
+	for _, r := range m.rows() {
+		if r.provider.Key() == "antigravity" && r.account != nil && r.account.Number == 2 {
+			ghost = r
+		}
+	}
+	m, _ = m.activateRow(ghost)
+	if !m.dlg.checked[0] || !m.dlg.checked[1] {
+		t.Fatalf("checked = %v", m.dlg.checked)
+	}
+	m, cmd := confirmTargets(t, m)
+	m = drainAuth(t, m, cmd)
+	if m.dlg.kind != dialogSignIn || m.dlg.signInPhase != signInNeedCode {
+		t.Fatalf("kind=%v phase=%v", m.dlg.kind, m.dlg.signInPhase)
+	}
+	view := m.View()
+	for _, want := range []string{"Antigravity (1/2)", "ghost", "Browser opened. Paste the code below."} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("missing %q in\n%s", want, view)
+		}
+	}
+	m = typeText(t, m, "good")
+	m, _ = press(t, m, keyType(tea.KeyEnter))
+	for m.auth != nil && m.dlg.signInPhase != signInBrowser {
+		m = nextAuthMsg(t, m)
+	}
+	if b, _ := os.ReadFile(gotCode); string(b) != "good" {
+		t.Fatalf("agy got %q", b)
+	}
+	view = m.View()
+	for _, want := range []string{"T3 Code (2/2)", m.glyphs.done + " Antigravity (agy) saved", "Finish sign-in in your browser..."} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("missing %q in\n%s", want, view)
+		}
+	}
+	if err := os.WriteFile(goFile, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for m.auth != nil {
+		m = nextAuthMsg(t, m)
+	}
+	if m.dlg.kind != dialogNone || m.headerMsg.kind != msgSuccess {
+		t.Fatalf("kind=%v header=%+v", m.dlg.kind, m.headerMsg)
+	}
+	for _, a := range agyAccounts(t, env) {
+		if a.Active != (a.Number == 2) {
+			t.Fatalf("expected ghost to be live: %+v", a)
+		}
 	}
 }
