@@ -675,7 +675,9 @@ func TestAntigravityQuotaOnlyForSignedInAccount(t *testing.T) {
 	if _, err := g.Add(f.env, []string{"work"}); err != nil {
 		t.Fatal(err)
 	}
-	f.keyring.items[key] = agyTokenJSONFor("live-access", "rt-personal", f.clock.Add(2*time.Hour))
+	// An inactive agy-only account whose saved access token has expired cannot
+	// be refreshed without a T3 login, so it must not be fetched.
+	f.keyring.items[key] = agyTokenJSONFor("expired-access", "rt-personal", f.clock.Add(-time.Hour))
 	if _, err := g.Add(f.env, []string{"personal"}); err != nil {
 		t.Fatal(err)
 	}
@@ -708,7 +710,7 @@ func TestAntigravityQuotaOnlyForSignedInAccount(t *testing.T) {
 		t.Fatalf("expected learned email, got %q", entries[0].Email)
 	}
 	if entries[1].Usage != nil {
-		t.Fatalf("other account must not be read: %+v", entries[1].Usage)
+		t.Fatalf("expired inactive agy-only account must not be read: %+v", entries[1].Usage)
 	}
 	if f.keyring.writes != writes {
 		t.Fatalf("quota wrote to the keyring %d times", f.keyring.writes-writes)
@@ -724,6 +726,112 @@ func TestAntigravityQuotaOnlyForSignedInAccount(t *testing.T) {
 	u = entries[0].Usage
 	if u == nil || u.Error == nil || *u.Error != "another account is signed in" || entries[0].Email != "work@example.com" {
 		t.Fatalf("mismatched account: %+v email=%q", u, entries[0].Email)
+	}
+}
+
+func TestAntigravityQuotaForAllSlotsViaSavedLogins(t *testing.T) {
+	f := newBothFixture(t)
+	g := &Antigravity{}
+	prevTokenAllowed := tokenURIAllowed
+	prevUserinfo := googleUserinfoURL
+	tokenURIAllowed = func(string) bool { return true }
+	googleUserinfoURL = "https://userinfo.test/me"
+	t.Cleanup(func() {
+		tokenURIAllowed = prevTokenAllowed
+		googleUserinfoURL = prevUserinfo
+	})
+
+	f.env.HTTPClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.String() {
+		case "https://oauth2.googleapis.com/token":
+			_ = req.ParseForm()
+			rt := req.FormValue("refresh_token")
+			return jsonResponse(200, map[string]any{"access_token": "at-" + rt}), nil
+		case "https://userinfo.test/me":
+			switch req.Header.Get("Authorization") {
+			case "Bearer agy-work", "Bearer at-rt-t3-work":
+				return jsonResponse(200, map[string]any{"email": "work@example.com"}), nil
+			case "Bearer agy-personal", "Bearer at-rt-t3-personal":
+				return jsonResponse(200, map[string]any{"email": "personal@example.com"}), nil
+			}
+			return jsonResponse(401, map[string]any{}), nil
+		case agyDailyEndpoint + "/v1internal:retrieveUserQuotaSummary":
+			switch req.Header.Get("Authorization") {
+			case "Bearer agy-work", "Bearer at-rt-t3-work":
+				return jsonResponse(200, map[string]any{
+					"buckets": []any{
+						map[string]any{"bucketId": "gemini-5h", "window": "5h", "remainingFraction": 1.0},
+						map[string]any{"bucketId": "gemini-weekly", "window": "weekly", "remainingFraction": 0.1},
+					},
+				}), nil
+			case "Bearer at-rt-t3-personal":
+				return jsonResponse(200, map[string]any{
+					"buckets": []any{
+						map[string]any{"bucketId": "gemini-5h", "window": "5h", "remainingFraction": 0.7},
+						map[string]any{"bucketId": "gemini-weekly", "window": "weekly", "remainingFraction": 0.2},
+					},
+				}), nil
+			}
+			return jsonResponse(401, map[string]any{}), nil
+		default:
+			t.Errorf("unexpected URL: %s", req.URL.String())
+			return nil, errors.New("unexpected")
+		}
+	})}
+
+	clock := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	f.env.Now = func() time.Time { return clock }
+
+	// Slot 1 (work): fresh agy token + T3 login.
+	f.keyring.items[agyKeyringKey] = `{"token":{"access_token":"agy-work","refresh_token":"rt-agy-work","expiry":"` + clock.Add(2*time.Hour).Format(time.RFC3339Nano) + `"},"auth_method":"consumer","id_token_email":"work@example.com"}`
+	f.setT3(t, t3LoginJSON("rt-t3-work"))
+	if _, err := g.Add(f.env, []string{"work"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Slot 2 (personal): expired agy token + valid T3 login.
+	f.keyring.items[agyKeyringKey] = `{"token":{"access_token":"agy-personal-expired","refresh_token":"rt-agy-personal","expiry":"` + clock.Add(-time.Hour).Format(time.RFC3339Nano) + `"},"auth_method":"consumer","id_token_email":"personal@example.com"}`
+	f.setT3(t, t3LoginJSON("rt-t3-personal"))
+	if _, err := g.Add(f.env, []string{"personal"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Switch both to slot 1 so slot 2 is inactive.
+	if _, err := Switch(f.env, g, "1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.SetUsage(f.env.Root, []string{"antigravity"}, true); err != nil {
+		t.Fatal(err)
+	}
+	entries, _, err := Entries(f.env, g, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entries[0].Usage == nil || len(entries[0].Usage.Windows) != 2 || entries[0].Usage.Windows[0].Pct != 0 || entries[0].Usage.Windows[1].Pct != 90 {
+		t.Fatalf("slot 1 usage = %+v", entries[0].Usage)
+	}
+	if entries[1].Usage == nil || len(entries[1].Usage.Windows) != 2 || entries[1].Usage.Windows[0].Pct != 30 || entries[1].Usage.Windows[1].Pct != 80 {
+		t.Fatalf("inactive slot 2 usage = %+v", entries[1].Usage)
+	}
+
+	// Now switch ONLY T3 Code to slot 2 (split targets: agy=slot 1, T3=slot 2).
+	f.env.Targets = []string{t3TargetID("antigravity")}
+	if _, err := Switch(f.env, g, "2"); err != nil {
+		t.Fatal(err)
+	}
+	clock = clock.Add(10 * time.Minute)
+	entries, cur, err := Entries(f.env, g, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cur == nil || *cur != 2 || entries[0].Active || !entries[1].Active {
+		t.Fatalf("expected slot 2 active after T3-only switch, cur=%v entries=%+v", cur, entries)
+	}
+	if entries[0].Usage == nil || entries[0].Usage.Error != nil || entries[0].Usage.Windows[0].Pct != 0 {
+		t.Fatalf("split slot 1 usage = %+v", entries[0].Usage)
+	}
+	if entries[1].Usage == nil || entries[1].Usage.Error != nil || entries[1].Usage.Windows[0].Pct != 30 {
+		t.Fatalf("split slot 2 usage = %+v", entries[1].Usage)
 	}
 }
 

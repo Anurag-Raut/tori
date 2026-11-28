@@ -96,6 +96,12 @@ func (g *Antigravity) resaveLive(env *Env, accts *[]store.Slot, t Target) (liveL
 		return liveLogin{}, false
 	}
 	s := matchSlot(*accts, l)
+	if s == nil && t.IsT3() && l.fp != "" && !env.DisableNetwork {
+		if email, err := g.t3Email(env, l.raw); err == nil && email != "" {
+			l.email = email
+			s = matchSlot(*accts, l)
+		}
+	}
 	if s == nil || l.fp == "" {
 		env.warn(fmt.Sprintf("The current %s login isn't saved; run `tori g add` first to keep it.", t.Short))
 		return l, true

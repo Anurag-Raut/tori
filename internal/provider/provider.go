@@ -346,10 +346,18 @@ type TargetedProvider interface {
 	Remembered(env *Env) []string
 }
 
-// activeOnlyUsage is implemented by providers that can read quota only for the
-// signed-in account. Other accounts show their last cached reading.
-type activeOnlyUsage interface {
-	UsageActiveOnly() bool
+// slotUsageFilter is implemented by providers that can only refresh quota for
+// some slots (e.g. Antigravity slots with a usable saved or live login). Other
+// slots keep their last cached reading without triggering network errors.
+type slotUsageFilter interface {
+	CanFetchUsage(env *Env, slot store.Slot, active bool) bool
+}
+
+// liveReconciler is implemented by providers whose external runtime may rotate
+// live tokens (e.g. T3 Code rotating acp_token.json). It reconciles rotated
+// live tokens back to their matching saved slot when network is allowed.
+type liveReconciler interface {
+	ReconcileLive(env *Env, accts []store.Slot) []store.Slot
 }
 
 // UsageError is a quota failure with its own user-facing label.
@@ -714,7 +722,7 @@ func UsageForSlot(env *Env, p Provider, slot store.Slot, active bool, ctx any, n
 	var cache UsageCache
 	_ = store.ReadJSON(usagePath, &cache)
 	prevFetched := cache.FetchedAt
-	if a, ok := p.(activeOnlyUsage); ok && a.UsageActiveOnly() && !active {
+	if f, ok := p.(slotUsageFilter); ok && !f.CanFetchUsage(env, slot, active) {
 		network = false
 	}
 	cache = p.Preload(env, slot, cache)
@@ -863,6 +871,11 @@ func Entries(env *Env, p Provider, network, force bool) ([]AccountEntry, *int, e
 	accts, err := p.Slots(env)
 	if err != nil {
 		return nil, nil, err
+	}
+	if network && !env.DisableNetwork {
+		if r, ok := p.(liveReconciler); ok {
+			accts = r.ReconcileLive(env, accts)
+		}
 	}
 	cur := p.Current(env, accts)
 	usage := UsageForAll(env, p, accts, cur, network, force)

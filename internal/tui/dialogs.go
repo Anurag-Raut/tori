@@ -147,11 +147,16 @@ func (m Model) dialogChoices() []dialogChoice {
 		return out
 
 	case dialogAccount:
-		return []dialogChoice{
+		choices := []dialogChoice{
 			{id: "signin", label: "Sign in again"},
 			{id: "signout", label: "Sign out"},
-			{id: "cancel", label: "Cancel"},
 		}
+		if m.dlg.account != nil {
+			if tp, ok := m.dlg.provider.(provider.TargetedProvider); ok && len(tp.Targets(m.env)) > len(m.dlg.account.SignedIn) {
+				choices = append(choices, dialogChoice{id: "switch", label: "Switch targets"})
+			}
+		}
+		return append(choices, dialogChoice{id: "cancel", label: "Cancel"})
 
 	case dialogCleanup:
 		// Keeping the files is default (index 0).
@@ -414,7 +419,11 @@ func (m Model) buildDialog() (string, []dialogHit, dialogRect) {
 		}
 		acct := *m.dlg.account
 		lines = append(lines, m.theme.dialogTitle.Render(fitCell(acct.Email, innerW, false)))
-		lines = append(lines, m.theme.dim.Render(fitCell(fmt.Sprintf("Slot %d %s live", acct.Number, m.glyphs.sep), innerW, false)))
+		sub := fmt.Sprintf("Slot %d %s live", acct.Number, m.glyphs.sep)
+		if len(acct.SignedIn) > 0 {
+			sub = fmt.Sprintf("Slot %d %s live on %s", acct.Number, m.glyphs.sep, strings.Join(acct.SignedIn, ", "))
+		}
+		lines = append(lines, m.theme.dim.Render(fitCell(sub, innerW, false)))
 		lines = append(lines, "")
 		addWrapped("Signing out may cancel this login at Google, so its saved copy may stop working. For agy, type /logout then /exit.", m.theme.dim)
 		lines = append(lines, "")

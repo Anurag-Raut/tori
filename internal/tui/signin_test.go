@@ -3,6 +3,8 @@ package tui
 import (
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -853,6 +855,101 @@ func TestSignInDialogRealAgyThenT3(t *testing.T) {
 	for _, a := range agyAccounts(t, env) {
 		if a.Active != (a.Number == 2) {
 			t.Fatalf("expected ghost to be live: %+v", a)
+		}
+	}
+}
+
+type tuiRoundTrip func(*http.Request) (*http.Response, error)
+
+func (f tuiRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func tuiJSONResp(code int, body string) *http.Response {
+	return &http.Response{
+		StatusCode: code,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}
+}
+
+func TestSwitchSingleTargetMovesActiveDot(t *testing.T) {
+	m, _, _, _ := signInModel(t, "work", "personal")
+	m = withT3Target(t, m)
+	env := m.env
+	// Seed saved T3 logins on both slots and set T3 live to slot 1 (work).
+	g := &provider.Antigravity{}
+	var t3Target provider.Target
+	for _, tgt := range g.Targets(env) {
+		if tgt.IsT3() {
+			t3Target = tgt
+		}
+	}
+	if t3Target.ID == "" {
+		t.Fatal("missing T3 target")
+	}
+	t3File := filepath.Join(env.Environ("T3CODE_HOME"), "userdata", "providers", "antigravity",
+		"ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32", "antigravity-acp", "acp_token.json")
+	writeT3 := func(rt string) {
+		raw := `{"client_id":"cid","client_secret":"cs","refresh_token":"` + rt + `","token_uri":"https://oauth2.googleapis.com/token"}`
+		if err := store.WriteBytesAtomic(t3File, []byte(raw), 0o600, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env.HTTPClient = &http.Client{Transport: tuiRoundTrip(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.String() {
+		case "https://oauth2.googleapis.com/token":
+			_ = req.ParseForm()
+			return tuiJSONResp(200, `{"access_token":"at-`+req.FormValue("refresh_token")+`"}`), nil
+		default:
+			if req.Header.Get("Authorization") == "Bearer at-rt-t3-personal" {
+				return tuiJSONResp(200, `{"email":"personal@example.com"}`), nil
+			}
+			return tuiJSONResp(200, `{"email":"work@example.com"}`), nil
+		}
+	})}
+	env.DisableNetwork = false
+	writeT3("rt-t3-work")
+	if _, err := g.Add(env, nil); err != nil {
+		t.Fatal(err)
+	}
+	writeT3("rt-t3-personal")
+	if _, err := g.Add(env, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Reset both targets to slot 1 (work).
+	env.Targets = nil
+	if _, err := provider.Switch(env, g, "1"); err != nil {
+		t.Fatal(err)
+	}
+	env.DisableNetwork = true
+	m.loadLocalData()
+	m.reconcileSelection()
+
+	// Switch slot 2 (personal) with ONLY T3 Code checked (uncheck agy).
+	m, _ = m.activateRow(agyRow(t, m, false))
+	if m.dlg.kind != dialogTargets {
+		t.Fatalf("expected target picker, got %v", m.dlg.kind)
+	}
+	// Cursor starts on agy (index 0); toggle it off so only T3 Code stays checked.
+	m, _ = press(t, m, tea.KeyMsg{Type: tea.KeySpace, Runes: []rune(" ")})
+	m, cmd := confirmTargets(t, m)
+	m = drainAuth(t, m, cmd)
+	if m.headerMsg.kind != msgSuccess {
+		t.Fatalf("header=%+v", m.headerMsg)
+	}
+	// Active dot must move to slot 2 (personal) even though agy stayed on slot 1.
+	for _, a := range agyAccounts(t, env) {
+		if a.Active != (a.Number == 2) {
+			t.Fatalf("expected personal active after T3-only switch: %+v", a)
+		}
+	}
+
+	// Switch slot 1 (work) with the remembered T3-only selection: dot moves back to slot 1.
+	m, _ = m.activateRow(agyRow(t, m, false))
+	m, cmd = confirmTargets(t, m)
+	m = drainAuth(t, m, cmd)
+	for _, a := range agyAccounts(t, env) {
+		if a.Active != (a.Number == 1) {
+			t.Fatalf("expected work active after T3-only switch back: %+v", a)
 		}
 	}
 }

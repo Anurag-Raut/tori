@@ -410,3 +410,112 @@ func TestAddAliasNotDuplicatedAcrossDifferentAccounts(t *testing.T) {
 		t.Fatalf("expected alias 'work' on exactly 1 slot, got %d (%+v)", withAlias, slots)
 	}
 }
+
+func TestCurrentFollowsRememberedTarget(t *testing.T) {
+	f := newBothFixture(t)
+	g := &Antigravity{}
+	f.emails["rt-t3-1"] = "a@example.com"
+	f.emails["rt-t3-2"] = "b@example.com"
+
+	f.keyring.items[agyKeyringKey] = agyLoginJSON("rt-agy-1", "a@example.com")
+	f.setT3(t, t3LoginJSON("rt-t3-1"))
+	if _, err := g.Add(f.env, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.keyring.items[agyKeyringKey] = agyLoginJSON("rt-agy-2", "b@example.com")
+	f.setT3(t, t3LoginJSON("rt-t3-2"))
+	if _, err := g.Add(f.env, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Put both on slot 1 initially.
+	if _, err := Switch(f.env, g, "1"); err != nil {
+		t.Fatal(err)
+	}
+	slots, err := g.Slots(f.env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cur := g.Current(f.env, slots); cur == nil || *cur != 1 {
+		t.Fatalf("initial current = %v, want 1", cur)
+	}
+
+	// Switch only T3 Code to slot 2: agy stays on 1, T3 moves to 2.
+	f.env.Targets = []string{t3TargetID("antigravity")}
+	if _, err := Switch(f.env, g, "2"); err != nil {
+		t.Fatal(err)
+	}
+	if cur := g.Current(f.env, slots); cur == nil || *cur != 2 {
+		t.Fatalf("after T3-only switch to 2, current = %v, want 2", cur)
+	}
+
+	// Switch only T3 Code back to slot 1.
+	if _, err := Switch(f.env, g, "1"); err != nil {
+		t.Fatal(err)
+	}
+	if cur := g.Current(f.env, slots); cur == nil || *cur != 1 {
+		t.Fatalf("after T3-only switch to 1, current = %v, want 1", cur)
+	}
+
+	// Switch only agy to slot 2: current follows agy.
+	f.env.Targets = []string{TargetAgy}
+	if _, err := Switch(f.env, g, "2"); err != nil {
+		t.Fatal(err)
+	}
+	if cur := g.Current(f.env, slots); cur == nil || *cur != 2 {
+		t.Fatalf("after agy-only switch to 2, current = %v, want 2", cur)
+	}
+
+	// If the remembered target signs out, fall back to the remaining live target.
+	delete(f.keyring.items, agyKeyringKey)
+	if cur := g.Current(f.env, slots); cur == nil || *cur != 1 {
+		t.Fatalf("fallback current = %v, want 1", cur)
+	}
+}
+
+func TestReconcileLiveUpdatesRotatedT3Token(t *testing.T) {
+	f := newBothFixture(t)
+	g := &Antigravity{}
+	f.emails["rt-t3-1"] = "a@example.com"
+	f.emails["rt-t3-2"] = "b@example.com"
+	f.emails["rt-t3-2-rotated"] = "b@example.com"
+
+	f.keyring.items[agyKeyringKey] = agyLoginJSON("rt-agy-1", "a@example.com")
+	f.setT3(t, t3LoginJSON("rt-t3-1"))
+	if _, err := g.Add(f.env, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.keyring.items[agyKeyringKey] = agyLoginJSON("rt-agy-2", "b@example.com")
+	f.setT3(t, t3LoginJSON("rt-t3-2"))
+	if _, err := g.Add(f.env, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Put agy on slot 1, T3 Code on slot 2 (remembered target = T3 Code).
+	if _, err := Switch(f.env, g, "1"); err != nil {
+		t.Fatal(err)
+	}
+	f.env.Targets = []string{t3TargetID("antigravity")}
+	if _, err := Switch(f.env, g, "2"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate T3 Code rotating acp_token.json's refresh_token in the background.
+	f.setT3(t, t3LoginJSON("rt-t3-2-rotated"))
+
+	// Networked Entries reconciles the rotated token back to slot 2 so Current stays 2.
+	entries, cur, err := Entries(f.env, g, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cur == nil || *cur != 2 || !entries[1].Active || entries[0].Active {
+		t.Fatalf("after rotated T3 token, cur=%v entries=%+v", cur, entries)
+	}
+	if !slices.Contains(entries[1].SignedIn, "T3 Code") {
+		t.Fatalf("expected slot 2 SignedIn to include T3 Code, got %v", entries[1].SignedIn)
+	}
+	// Subsequent offline check must now match immediately without network.
+	f.env.DisableNetwork = true
+	slots, _ := g.Slots(f.env)
+	if cur := g.Current(f.env, slots); cur == nil || *cur != 2 {
+		t.Fatalf("offline current after reconcile = %v, want 2", cur)
+	}
+}

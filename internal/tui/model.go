@@ -1198,6 +1198,14 @@ func (m Model) executeDialogChoice(id string) (tea.Model, tea.Cmd) {
 		acct := *m.dlg.account
 		m.dlg.close()
 		switch id {
+		case "switch":
+			return m.withTargets(p, "Switch Antigravity to "+acct.Email, func(m Model, ids []string) (Model, tea.Cmd) {
+				return m.startAuthFlow(p, fmt.Sprintf("Switched to %s", acct.Email), func(env *provider.Env) error {
+					env.Targets = ids
+					_, err := provider.Switch(env, p, fmt.Sprintf("%d", acct.Number))
+					return err
+				})
+			})
 		case "signin":
 			return m.withTargets(p, "Sign in Antigravity as "+acct.Email, func(m Model, ids []string) (Model, tea.Cmd) {
 				return m.startAuthFlow(p, fmt.Sprintf("Signed in to %s", acct.Email), func(env *provider.Env) error {

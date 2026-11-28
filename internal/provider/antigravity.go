@@ -404,11 +404,12 @@ func (g *Antigravity) Preload(_ *Env, _ store.Slot, cache UsageCache) UsageCache
 	return cache
 }
 
-// UsageActiveOnly reports that quota exists only for the signed-in account.
-func (g *Antigravity) UsageActiveOnly() bool { return true }
+func agyTokenFresh(tok agyToken, now time.Time) bool {
+	return tok.access != "" && (tok.expiry.IsZero() || float64(tok.expiry.Unix()-now.Unix()) > agyTokenSkewSec)
+}
 
 // agyToken is the part of agy's login that quota meters use. Quota never
-// renews a login itself.
+// renews agy's own login itself.
 type agyToken struct {
 	access     string
 	expiry     time.Time
@@ -436,12 +437,39 @@ func parseAgyToken(raw []byte) (agyToken, bool) {
 	return out, out.access != ""
 }
 
-func (g *Antigravity) liveToken(env *Env) (agyToken, bool) {
+func (g *Antigravity) liveAgyForSlot(env *Env, slot store.Slot, active bool) (agyToken, bool) {
 	l, ok := g.readAgyLive(env)
 	if !ok {
 		return agyToken{}, false
 	}
+	if matchSlot([]store.Slot{slot}, l) == nil && !(active && len(slot.Meta.Fingerprints) == 0) {
+		return agyToken{}, false
+	}
 	return parseAgyToken([]byte(strings.TrimSpace(string(l.raw))))
+}
+
+func (g *Antigravity) savedAgyToken(env *Env, slot store.Slot) (agyToken, bool) {
+	raw, has, err := g.savedLogin(env, slot, Target{ID: TargetAgy})
+	if err != nil || !has {
+		return agyToken{}, false
+	}
+	return parseAgyToken([]byte(strings.TrimSpace(string(raw))))
+}
+
+// CanFetchUsage reports whether slot has a usable login to query quota with.
+// Inactive agy-only slots with expired access tokens keep their cached reading.
+func (g *Antigravity) CanFetchUsage(env *Env, slot store.Slot, active bool) bool {
+	if active {
+		return true
+	}
+	now := env.now()
+	if tok, ok := g.liveAgyForSlot(env, slot, false); ok && agyTokenFresh(tok, now) {
+		return true
+	}
+	if tok, ok := g.savedAgyToken(env, slot); ok && agyTokenFresh(tok, now) {
+		return true
+	}
+	return len(g.t3LoginsForSlot(env, slot)) > 0
 }
 
 func (g *Antigravity) userAgent(env *Env) string {
@@ -480,7 +508,7 @@ func (g *Antigravity) resolveProjectID(env *Env, tok agyToken) string {
 // checkAccount stops quota from one account being shown under another, which
 // happens after signing in directly in agy. It learns the slot's email once.
 func (g *Antigravity) checkAccount(env *Env, slot store.Slot, at string) error {
-	resp, err := HTTPJSON(env, agyUserinfoURL, nil, map[string]string{
+	resp, err := HTTPJSON(env, googleUserinfoURL, nil, map[string]string{
 		"Authorization": "Bearer " + at,
 	})
 	if err != nil {
@@ -707,20 +735,80 @@ func (g *Antigravity) queryQuota(env *Env, tok agyToken) ([]Window, error) {
 	return nil, errors.New("no quota data")
 }
 
-// Fetch reads quota for the signed-in account with agy's current access token.
+// Fetch reads quota for slot using its matching live or saved login (a fresh
+// agy access token, or a T3 Code refresh token exchanged in memory).
 func (g *Antigravity) Fetch(env *Env, slot store.Slot, active bool, _ any) ([]Window, error) {
-	if !active {
+	now := env.now()
+	var triedAccess string
+	var hadExpiredAgy bool
+	var lastErr error
+
+	if tok, ok := g.liveAgyForSlot(env, slot, active); ok {
+		if agyTokenFresh(tok, now) {
+			if err := g.checkAccount(env, slot, tok.access); err != nil {
+				return nil, err
+			}
+			wins, err := g.queryQuota(env, tok)
+			if err == nil {
+				return wins, nil
+			}
+			lastErr = err
+			triedAccess = tok.access
+		} else {
+			hadExpiredAgy = true
+		}
+	}
+
+	if tok, ok := g.savedAgyToken(env, slot); ok {
+		if agyTokenFresh(tok, now) {
+			if tok.access != triedAccess {
+				if slot.Meta.Email == "" {
+					if err := g.checkAccount(env, slot, tok.access); err != nil {
+						return nil, err
+					}
+				}
+				wins, err := g.queryQuota(env, tok)
+				if err == nil {
+					return wins, nil
+				}
+				lastErr = err
+			}
+		} else {
+			hadExpiredAgy = true
+		}
+	}
+
+	for _, raw := range g.t3LoginsForSlot(env, slot) {
+		tok, err := g.t3ExchangeToken(env, raw)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if slot.Meta.Email == "" {
+			if err := g.checkAccount(env, slot, tok.access); err != nil {
+				var ue *UsageError
+				if errors.As(err, &ue) {
+					return nil, err
+				}
+				lastErr = err
+				continue
+			}
+		}
+		wins, err := g.queryQuota(env, tok)
+		if err == nil {
+			return wins, nil
+		}
+		lastErr = err
+	}
+
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	if hadExpiredAgy {
+		if active {
+			return nil, ErrPerm
+		}
 		return nil, &UsageError{Text: "not signed in"}
 	}
-	tok, ok := g.liveToken(env)
-	if !ok {
-		return nil, &UsageError{Text: "not signed in"}
-	}
-	if !tok.expiry.IsZero() && float64(tok.expiry.Unix()-env.now().Unix()) <= agyTokenSkewSec {
-		return nil, ErrPerm
-	}
-	if err := g.checkAccount(env, slot, tok.access); err != nil {
-		return nil, err
-	}
-	return g.queryQuota(env, tok)
+	return nil, &UsageError{Text: "not signed in"}
 }
