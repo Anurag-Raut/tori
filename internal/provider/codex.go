@@ -388,8 +388,8 @@ func (x *Codex) Current(env *Env, accts []store.Slot) *int {
 	return x.matchSlot(accts, x.readLive(env))
 }
 
-func (x *Codex) saveSlot(dir string, auth map[string]any, meta *store.Meta) error {
-	if err := store.WriteJSONAtomic(filepath.Join(dir, "auth.json"), auth, 0o600, false); err != nil {
+func (x *Codex) saveSlot(env *Env, dir string, auth map[string]any, meta *store.Meta) error {
+	if err := env.writeSecretJSON(filepath.Join(dir, "auth.json"), secretName(x.Key(), "auth.json"), auth); err != nil {
 		return err
 	}
 	if meta != nil {
@@ -418,7 +418,7 @@ func (x *Codex) refreshCurrentSnapshot(env *Env, accts []store.Slot) {
 			if plan != "" {
 				s.Meta.Plan = plan
 			}
-			_ = x.saveSlot(s.Dir, live, &s.Meta)
+			_ = x.saveSlot(env, s.Dir, live, &s.Meta)
 			return
 		}
 	}
@@ -550,7 +550,7 @@ func (x *Codex) Add(env *Env, args []string) ([]string, error) {
 				if len(args) > 0 && args[0] != "" {
 					s.Meta.Alias = args[0]
 				}
-				if err := x.saveSlot(s.Dir, live, &s.Meta); err != nil {
+				if err := x.saveSlot(env, s.Dir, live, &s.Meta); err != nil {
 					return nil, err
 				}
 				ClearUsageCooldown(s.Dir)
@@ -569,7 +569,7 @@ func (x *Codex) Add(env *Env, args []string) ([]string, error) {
 		meta.Alias = args[0]
 	}
 	dir := store.SlotDir(env.Root, x.Key(), n)
-	if err := x.saveSlot(dir, live, &meta); err != nil {
+	if err := x.saveSlot(env, dir, live, &meta); err != nil {
 		return nil, err
 	}
 	return []string{fmt.Sprintf("Added slot %d: %s", n, x.Label(n, meta))}, nil
@@ -580,7 +580,10 @@ func (x *Codex) Activate(env *Env, slot store.Slot, accts []store.Slot, cur *int
 		env.warn("the current login isn't saved; run `tori x add` first to keep it.")
 	}
 	x.refreshCurrentSnapshot(env, accts)
-	auth := store.ReadJSONMap(filepath.Join(slot.Dir, "auth.json"))
+	auth, err := env.readSlotSecretMap(slot, "auth.json", secretName(x.Key(), "auth.json"))
+	if err != nil {
+		return nil, err
+	}
 	if len(auth) == 0 {
 		return nil, Failf("slot %d is empty or corrupt; remove it and add it again.", slot.Number)
 	}
@@ -710,7 +713,11 @@ func (x *Codex) Fetch(env *Env, slot store.Slot, active bool, ctx any) ([]Window
 		}
 	}
 	if len(auth) == 0 {
-		auth = store.ReadJSONMap(filepath.Join(slot.Dir, "auth.json"))
+		var err error
+		auth, err = env.readSlotSecretMap(slot, "auth.json", secretName(x.Key(), "auth.json"))
+		if err != nil {
+			return nil, err
+		}
 	}
 	tokens := getMap(auth, "tokens")
 	if getString(tokens, "access_token") == "" {
@@ -732,8 +739,8 @@ func (x *Codex) Fetch(env *Env, slot store.Slot, active bool, ctx any) ([]Window
 			return nil, err
 		}
 		bakPath := filepath.Join(slot.Dir, "auth.json.bak")
-		_ = store.WriteJSONAtomic(bakPath, cur, 0o600, false)
-		if err := store.WriteJSONAtomic(filepath.Join(slot.Dir, "auth.json"), next, 0o600, false); err != nil {
+		_ = env.writeSecretJSON(bakPath, secretName(x.Key(), "auth.json"), cur)
+		if err := env.writeSecretJSON(filepath.Join(slot.Dir, "auth.json"), secretName(x.Key(), "auth.json"), next); err != nil {
 			return nil, err
 		}
 		_ = os.Remove(bakPath)

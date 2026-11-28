@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/Anurag-Raut/tori/internal/store"
+	"github.com/Anurag-Raut/tori/internal/vault"
 )
 
 type failingKeyring struct {
@@ -257,6 +258,8 @@ func TestCodexConfigTOMLParsingAndKeyringLifecycle(t *testing.T) {
 	env, _ := newTestEnv(t, nil)
 	kr := newMemKeyring()
 	env.Keyring = kr
+	// One vault for the whole test, as a real run has, so it keeps its key when the keyring goes away below.
+	env.Vault = vault.New(env.Root, kr, nil)
 	x := &Codex{}
 
 	codexDir := filepath.Join(env.Home, ".codex")
