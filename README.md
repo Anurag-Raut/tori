@@ -199,11 +199,21 @@ Preferences live in `~/.tori/config.json` and saved credentials under `~/.tori/{
 | `CODEX_HOME`, `TORI_CODEX_AUTH` | Override Codex CLI auth path |
 | `TORI_AGY_BIN` | Override the path to `agy` |
 | `TORI_AGY_CLI_TOKEN` | Override the `agy` token file read by opt-in quota meters |
+| `TORI_NO_UPDATE_CHECK` | Set to `1` to turn off the new-version check |
+
+## Updates
+
+Tori tells you when a newer release exists, as one line (`Tori 0.5.0 is available (you have 0.4.0). Update: ...`) on stderr after a command, or as a banner line in the picker.
+
+- **What is checked:** the latest version from the npm registry (`registry.npmjs.org/tori-switch/latest`), or the GitHub releases API if npm can't be reached. Nothing else is sent except a generic `tori/<version>` User-Agent. npm and GitHub can see your IP address.
+- **How often:** at most once every 24 hours, in the background with a 2 second timeout. It never slows down or fails a command. The result is cached in `update-check.json` under `~/.tori` (or `TORI_HOME`).
+- **When it stays quiet:** output isn't a terminal, `--json`, `CI` is set, and local or development builds.
+- **Turn it off:** `export TORI_NO_UPDATE_CHECK=1`.
 
 ## Privacy & terms
 
 - **Local only** — saved logins stay on your machine under `~/.tori/`, written atomically. Files are created with `0600` permissions on Linux and macOS; on Windows they inherit your folder's permissions. Never share that folder.
-- **Direct connections** — Tori is not a proxy and runs no background service. When quota meters are enabled, requests go directly to Anthropic, OpenAI, and Google to read usage (and refresh expired tokens of saved Claude Code and Codex accounts that aren't in use). Turning meters off (`tori usage off all` or `--no-usage`) stops Tori's own network traffic; Claude Code and Codex switching works offline. Antigravity sign-in and installation need a connection.
+- **Direct connections** — Tori is not a proxy and runs no background service. When quota meters are enabled, requests go directly to Anthropic, OpenAI, and Google to read usage (and refresh expired tokens of saved Claude Code and Codex accounts that aren't in use). Turning meters off (`tori usage off all` or `--no-usage`) stops usage traffic (the [update check](#updates) is separate); Claude Code and Codex switching works offline. Antigravity sign-in and installation need a connection.
 - **Antigravity note** — Google's [terms](https://antigravity.google/terms) and [FAQ](https://antigravity.google/docs/faq) restrict third-party tools, including wrapping `agy` and automating account switching, and accounts may be suspended. Using Google's own sign-in lowers that risk but is not approval from Google. Quota meters read your `agy` login and call Google's quota endpoints as an Antigravity client, so they are off by default; turn them on with `tori usage on g` (or `u` in the picker) only if you accept that risk.
 
 ## FAQ

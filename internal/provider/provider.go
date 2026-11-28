@@ -94,6 +94,10 @@ type Env struct {
 	Stdout     io.Writer
 	Stderr     io.Writer
 	RunCommand func(cmd *exec.Cmd) error
+
+	// UpdateNotice is a one-line "newer version available" message shown by the
+	// picker. Empty means nothing to show.
+	UpdateNotice string
 }
 
 // NewEnv constructs a default Env from process environment variables.
