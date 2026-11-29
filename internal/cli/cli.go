@@ -7,13 +7,16 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/x/term"
 
 	"github.com/Anurag-Raut/tori/internal/config"
 	"github.com/Anurag-Raut/tori/internal/provider"
 	"github.com/Anurag-Raut/tori/internal/tui"
+	"github.com/Anurag-Raut/tori/internal/update"
 )
 
 const usageText = `usage: tori [command] [args]
@@ -37,12 +40,22 @@ type IO struct {
 	Stdout io.Writer
 	Stderr io.Writer
 	IsTTY  bool
+
+	// Update, when non-nil, enables the "new version available" notice.
+	// DefaultIO sets it only for interactive, non-CI runs of release builds.
+	Update *update.Checker
 }
 
 // DefaultIO returns standard OS streams and detects TTY on stdin & stdout.
 func DefaultIO() IO {
 	isTTY := term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stdout.Fd())
+	var checker *update.Checker
+	if term.IsTerminal(os.Stdout.Fd()) && term.IsTerminal(os.Stderr.Fd()) && !update.Silenced(os.Getenv) {
+		root, _ := config.RootDir()
+		checker = &update.Checker{Root: root}
+	}
 	return IO{
+		Update: checker,
 		Stdin:  os.Stdin,
 		Stdout: os.Stdout,
 		Stderr: os.Stderr,
@@ -54,11 +67,43 @@ func DefaultIO() IO {
 func Execute(args []string, version string) int {
 	env := provider.NewEnv()
 	ioCfg := DefaultIO()
+	if ioCfg.Update != nil {
+		ioCfg.Update.Version = version
+	}
 	return Run(env, args, version, ioCfg, tui.Run)
 }
 
-// Run executes the CLI using the provided Env, IO, and TUI launcher.
+// updateWait is the longest a command waits for the background update check.
+const updateWait = 300 * time.Millisecond
+
+// Run executes the CLI using the provided Env, IO, and TUI launcher. When
+// ioCfg.Update is set it prints a one-line update notice to stderr afterwards
+// (the picker shows it as a banner instead).
 func Run(env *provider.Env, args []string, version string, ioCfg IO, runTUI func(*provider.Env) int) int {
+	u := ioCfg.Update
+	if u == nil || hasFlag(args, "--json") || (len(args) > 0 && strings.HasPrefix(args[0], "__")) {
+		return run(env, args, version, ioCfg, runTUI)
+	}
+	exe := update.ExecutablePath()
+	notice := u.Notice(runtime.GOOS, exe)
+	picker := len(filterFlags(args, "--ascii")) == 0
+	if picker {
+		env.UpdateNotice = notice
+	}
+	u.StartRefresh()
+	code := run(env, args, version, ioCfg, runTUI)
+	u.Wait(updateWait)
+	if notice != "" && !picker {
+		stderr := ioCfg.Stderr
+		if stderr == nil {
+			stderr = os.Stderr
+		}
+		fmt.Fprintln(stderr, notice)
+	}
+	return code
+}
+
+func run(env *provider.Env, args []string, version string, ioCfg IO, runTUI func(*provider.Env) int) int {
 	if len(args) == 2 && args[0] == openURLCommand {
 		return cmdOpenURL(args[1], ioCfg)
 	}

@@ -101,6 +101,10 @@ type Env struct {
 	Stderr     io.Writer
 	RunCommand func(cmd *exec.Cmd) error
 
+	// UpdateNotice is a one-line "newer version available" message shown by the
+	// picker. Empty means nothing to show.
+	UpdateNotice string
+
 	// Targets picks the Antigravity targets to sign in to (see Antigravity.Targets).
 	// Empty means the remembered choice, else every installed target.
 	Targets []string

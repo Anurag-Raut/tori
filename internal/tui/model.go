@@ -1602,6 +1602,15 @@ func (m Model) renderHeader() string {
 	return left + strings.Repeat(" ", gap) + right + " "
 }
 
+// renderUpdateBanner fills the spacer line under the header with the update
+// notice, if any. It is always one line, so layout math is unchanged.
+func (m Model) renderUpdateBanner() string {
+	if m.env == nil || m.env.UpdateNotice == "" {
+		return ""
+	}
+	return " " + m.theme.warn.Render(fitCell(m.env.UpdateNotice, max(1, m.layout.contentW-2), false))
+}
+
 func (m Model) renderFooter() (string, []footerHit) {
 	hints := wideFooterHints(m.glyphs)
 	if m.layout.mode == layoutNarrow {
@@ -1665,11 +1674,11 @@ func (m Model) View() string {
 	if m.dlg.kind != dialogNone {
 		box, _, _ := m.buildDialog()
 		placed := lipgloss.Place(m.layout.termW, max(1, m.layout.termH-2), lipgloss.Center, lipgloss.Center, box)
-		return header + "\n\n" + placed
+		return header + "\n" + m.renderUpdateBanner() + "\n" + placed
 	}
 
 	footer, _ := m.renderFooter()
-	return header + "\n\n" + m.viewport.View() + "\n" + footer
+	return header + "\n" + m.renderUpdateBanner() + "\n" + m.viewport.View() + "\n" + footer
 }
 
 // Run starts the interactive Bubble Tea TUI.
