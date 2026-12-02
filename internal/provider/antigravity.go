@@ -478,7 +478,16 @@ func (g *Antigravity) CanFetchUsage(env *Env, slot store.Slot, active bool) bool
 	if tok, ok := g.savedAgyToken(env, slot); ok && agyTokenFresh(tok, now) {
 		return true
 	}
-	return len(g.t3LoginsForSlot(env, slot)) > 0
+	// Old T3 Code logins can be refreshed; agy-format ones only while fresh.
+	for _, raw := range g.t3LoginsForSlot(env, slot) {
+		if !t3LoginIsCLI(raw) {
+			return true
+		}
+		if tok, ok := parseAgyToken(raw); ok && agyTokenFresh(tok, now) {
+			return true
+		}
+	}
+	return false
 }
 
 func (g *Antigravity) userAgent(env *Env) string {

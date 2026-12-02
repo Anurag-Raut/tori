@@ -83,7 +83,8 @@ func TestT3LoginFormatDetection(t *testing.T) {
 
 func TestT3ReadLiveFollowsRuntime(t *testing.T) {
 	g := &Antigravity{}
-	f := newT3Fixture(t, "ok") // the fixture's runtime is the CLI
+	f := newT3Fixture(t, "ok")
+	f.useCLIRuntime(t)
 	tg := t3Target(t, f)
 	writeFile(t, f.cliPath(), cliLoginJSON("rt-new", "a@example.com", farFuture))
 	writeFile(t, f.oldPath(), t3LoginJSON("rt-old"))
@@ -116,6 +117,7 @@ func TestT3ReadLiveFollowsRuntime(t *testing.T) {
 func TestT3WriteLiveFollowsRuntime(t *testing.T) {
 	g := &Antigravity{}
 	f := newT3Fixture(t, "ok")
+	f.useCLIRuntime(t)
 	tg := t3Target(t, f)
 	newLogin, oldLogin := cliLoginJSON("rt-new", "", farFuture), t3LoginJSON("rt-old")
 
@@ -155,6 +157,7 @@ func TestT3WriteLiveFollowsRuntime(t *testing.T) {
 func TestT3NewLoginMatchesSlotAndIsCurrent(t *testing.T) {
 	g := &Antigravity{}
 	f := newT3Fixture(t, "ok")
+	f.useCLIRuntime(t)
 	f.env.Targets = []string{"t3:antigravity"}
 	accts := []store.Slot{
 		{Number: 1, Dir: filepath.Join(f.env.Root, "s1"), Meta: store.Meta{Email: "a@example.com", Fingerprints: map[string]string{"t3:antigravity": fingerprintOf("rt-a")}}},
@@ -277,5 +280,32 @@ func TestActivateOldSavedT3LoginForCLIRuntimeSignsInAgain(t *testing.T) {
 	}
 	if !strings.Contains(f.out.String(), "new Antigravity runtime; sign in to") {
 		t.Fatalf("no notice said: %q", f.out.String())
+	}
+}
+
+// An inactive account whose only T3 Code login is agy-format with an expired
+// access token keeps its cached reading, like agy.
+func TestCanFetchUsageSkipsExpiredCLILogin(t *testing.T) {
+	g := &Antigravity{}
+	f := newT3Fixture(t, "ok")
+	f.useCLIRuntime(t)
+	tg := t3Target(t, f)
+	slot := store.Slot{Number: 1, Dir: filepath.Join(f.env.Root, "antigravity", "accounts", "1")}
+	if err := os.MkdirAll(slot.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	save := func(expiry string) {
+		raw := cliLoginJSON("rt-a", "", expiry)
+		if err := g.saveLogin(f.env, &slot, tg, liveLogin{raw: raw, fp: fingerprintOf("rt-a")}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save("2000-01-01T00:00:00Z")
+	if g.CanFetchUsage(f.env, slot, false) {
+		t.Fatal("an expired agy-format T3 login must not be fetched")
+	}
+	save(farFuture)
+	if !g.CanFetchUsage(f.env, slot, false) {
+		t.Fatal("a fresh agy-format T3 login should be fetched")
 	}
 }

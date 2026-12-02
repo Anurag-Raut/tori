@@ -157,3 +157,59 @@ func TestT3CLILoginFailures(t *testing.T) {
 		})
 	}
 }
+
+// Two accounts sign in once each through the CLI runtime; switching back then
+// writes the saved login into T3 Code's real profile with no new sign-in.
+func TestT3CLISwitchEndToEnd(t *testing.T) {
+	f, _, real, agyTok := newCLILoginFixture(t, "ok")
+	if err := os.Remove(real); err != nil {
+		t.Fatal(err)
+	}
+	g := &Antigravity{}
+	logins := func() int {
+		b, _ := os.ReadFile(f.log)
+		return strings.Count(string(b), "code ")
+	}
+	f.env.Stdin = strings.NewReader("work\n")
+	if _, err := g.Login(f.env, "work"); err != nil {
+		t.Fatalf("login work: %v\n%s", err, f.out.String())
+	}
+	f.env.Stdin = strings.NewReader("home\n")
+	if _, err := g.Login(f.env, "home"); err != nil {
+		t.Fatalf("login home: %v\n%s", err, f.out.String())
+	}
+	if got, _ := os.ReadFile(real); string(got) != string(fakeLoginToken("home")) {
+		t.Fatalf("live after second login = %s", got)
+	}
+	if logins() != 2 {
+		t.Fatalf("sign-ins = %d, want 2", logins())
+	}
+	slots, err := g.Slots(f.env)
+	if err != nil || len(slots) != 2 {
+		t.Fatalf("slots = %v err=%v", slots, err)
+	}
+	work := mustSlot(t, g, f.env, 1)
+	if _, err := g.Activate(f.env, work, slots, nil); err != nil {
+		t.Fatalf("activate: %v\n%s", err, f.out.String())
+	}
+	if got, _ := os.ReadFile(real); string(got) != string(fakeLoginToken("work")) {
+		t.Fatalf("live after switch = %s", got)
+	}
+	if logins() != 2 {
+		t.Fatal("switching to a saved account must not sign in again")
+	}
+	if cur := g.Current(f.env, slots); cur == nil || *cur != 1 {
+		t.Fatalf("current = %v", cur)
+	}
+	if b, _ := os.ReadFile(agyTok); string(b) != "AGY" {
+		t.Fatal("the agy login changed")
+	}
+	if fileExists(filepath.Join(f.profile, "antigravity-acp", t3LegacyTokenFile)) {
+		t.Fatal("acp_token.json written for the CLI runtime")
+	}
+	for _, c := range f.calls(t) {
+		if c == "logout" {
+			t.Fatal("logout must never be called")
+		}
+	}
+}
