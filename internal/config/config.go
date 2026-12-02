@@ -44,7 +44,7 @@ var optInTools = map[string]bool{"antigravity": true}
 
 // DisclaimerTool maps provider keys with notable terms risks to a short warning.
 var DisclaimerTool = map[string]string{
-	"antigravity": "Antigravity: Google's terms restrict third-party tools using Antigravity sign-in; your account may be suspended. Meters read the signed-in agy login.",
+	"antigravity": "Antigravity: meters call Google's internal quota API, not Antigravity's official interface. Google has said such calls can get an account flagged, and T3 Code removed its own Antigravity limits for that reason. Google's terms also restrict third-party tools; your account may be suspended. Turn this on only if you accept that risk.",
 }
 
 // Config represents ~/.tori/config.json.
