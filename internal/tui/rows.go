@@ -73,6 +73,7 @@ func renderWideAccountRow(
 	g glyphs,
 	noColor bool,
 	spinView string,
+	frame int,
 	now time.Time,
 ) string {
 	cells := make([]string, 0, 8)
@@ -110,7 +111,7 @@ func renderWideAccountRow(
 	}
 
 	// Window area (54 cells in standard 2-window layout)
-	cells = append(cells, renderWideWindowArea(acct, state, cols, rs, g, noColor, spinView, now))
+	cells = append(cells, renderWideWindowArea(acct, state, cols, rs, g, noColor, spinView, frame, now))
 
 	cells = append(cells, rs.space.Render(" "))
 	return lipgloss.JoinHorizontal(lipgloss.Top, cells...)
@@ -124,6 +125,7 @@ func renderWideWindowArea(
 	g glyphs,
 	noColor bool,
 	spinView string,
+	frame int,
 	now time.Time,
 ) string {
 	areaW := cols.winAreaW
@@ -135,13 +137,7 @@ func renderWideWindowArea(
 		return rs.dim.Render(fitCell("no usage for API keys", areaW, false))
 
 	case stateReading:
-		spin := spinView
-		if g.noAnim {
-			spin = g.spinStatic
-		}
-		spinW := lipgloss.Width(spin)
-		rest := fitCell(" reading"+g.spinStatic, max(0, areaW-spinW), false)
-		return rs.brand.Render(spin) + rs.dim.Render(rest)
+		return renderWideWindowCells(loadingWindows(loadFrame(frame, g)), cols, rs, g, noColor)
 
 	case stateNoReading:
 		return renderWideWindowCells(defaultNoReadingWindows(), cols, rs, g, noColor)
@@ -216,9 +212,7 @@ func renderSingleWideWindow(v windowView, barW int, rs rowStyles, g glyphs, noCo
 	label := rs.dim.Render(fitCell(v.label, 3, false) + " ")
 
 	if v.noReading {
-		cells := barCells(0, -1, barW)
-		bar := renderBar(cells, barOK, rs, g, noColor)
-		pct := rs.dim.Render(fitCell(g.dash, 4, true))
+		bar, pct := placeholderMeter(v, barW, rs, g, noColor)
 		return lipgloss.JoinHorizontal(lipgloss.Top,
 			label,
 			bar,
@@ -260,6 +254,23 @@ func renderSingleWideWindow(v windowView, barW int, rs rowStyles, g glyphs, noCo
 	)
 }
 
+// loadFrame returns the shimmer frame, or -1 when animation is off.
+func loadFrame(frame int, g glyphs) int {
+	if g.noAnim {
+		return -1
+	}
+	return frame / 2
+}
+
+// placeholderMeter renders the bar and percent cell for a window without a
+// reading: a shimmering track while loading, otherwise an empty track and a dash.
+func placeholderMeter(v windowView, barW int, rs rowStyles, g glyphs, noColor bool) (string, string) {
+	if v.loading {
+		return renderLoadingBar(barW, v.frame, rs, g, noColor), rs.dim.Render(fitCell(g.spinStatic, 4, true))
+	}
+	return renderBar(barCells(0, -1, barW), barOK, rs, g, noColor), rs.dim.Render(fitCell(g.dash, 4, true))
+}
+
 func formatSummaryLine(views []windowView, tail string, g glyphs) string {
 	if len(views) == 0 {
 		return tail
@@ -283,12 +294,13 @@ func renderNarrowAccountRow(
 	g glyphs,
 	noColor bool,
 	spinView string,
+	frame int,
 	now time.Time,
 ) string {
 	if !selected {
-		return renderNarrowCollapsed(acct, state, rowW, rs, g, noColor, spinView, now)
+		return renderNarrowCollapsed(acct, state, rowW, rs, g, noColor, spinView, frame, now)
 	}
-	return renderNarrowExpanded(acct, state, rowW, rs, g, noColor, spinView, now)
+	return renderNarrowExpanded(acct, state, rowW, rs, g, noColor, spinView, frame, now)
 }
 
 func renderNarrowCollapsed(
@@ -299,6 +311,7 @@ func renderNarrowCollapsed(
 	g glyphs,
 	noColor bool,
 	spinView string,
+	frame int,
 	now time.Time,
 ) string {
 	const (
@@ -323,12 +336,9 @@ func renderNarrowCollapsed(
 		rightPart = rs.dim.Render("API")
 		rightW = 3
 	case stateReading:
-		spin := spinView
-		if g.noAnim {
-			spin = g.spinStatic
-		}
-		rightPart = rs.brand.Render(spin)
-		rightW = lipgloss.Width(spin)
+		bar := renderLoadingBar(6, loadFrame(frame, g), rs, g, noColor)
+		rightPart = bar + rs.space.Render(" ") + rs.dim.Render(fitCell(g.spinStatic, 4, true))
+		rightW = 11
 	case stateNoReading:
 		bar := renderBar(barCells(0, -1, 6), barOK, rs, g, noColor)
 		rightPart = bar + rs.space.Render(" ") + rs.dim.Render(fitCell(g.dash, 4, true))
@@ -421,6 +431,7 @@ func renderNarrowExpanded(
 	g glyphs,
 	noColor bool,
 	spinView string,
+	frame int,
 	now time.Time,
 ) string {
 	const (
@@ -491,17 +502,9 @@ func renderNarrowExpanded(
 			rPad,
 		))
 	case stateReading:
-		spin := spinView
-		if g.noAnim {
-			spin = g.spinStatic
+		for _, v := range loadingWindows(loadFrame(frame, g)) {
+			lines = append(lines, renderNarrowWindowLine(v, innerW, indent, rPad, rs, g, noColor))
 		}
-		spinW := lipgloss.Width(spin)
-		lines = append(lines, lipgloss.JoinHorizontal(lipgloss.Top,
-			indent,
-			rs.brand.Render(spin),
-			rs.dim.Render(fitCell(" reading"+g.spinStatic, max(0, innerW-spinW), false)),
-			rPad,
-		))
 	case stateNoReading:
 		for _, v := range defaultNoReadingWindows() {
 			lines = append(lines, renderNarrowWindowLine(v, innerW, indent, rPad, rs, g, noColor))
@@ -575,8 +578,7 @@ func renderNarrowWindowLine(v windowView, innerW int, indent, rPad string, rs ro
 	label := rs.dim.Render(fitCell(v.label, 3, false) + " ")
 
 	if v.noReading {
-		bar := renderBar(barCells(0, -1, barW), barOK, rs, g, noColor)
-		pct := rs.dim.Render(fitCell(g.dash, 4, true))
+		bar, pct := placeholderMeter(v, barW, rs, g, noColor)
 		used := labelW + barW + 1 + 4
 		tail := ""
 		if rem := innerW - used; rem > 0 {

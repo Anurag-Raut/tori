@@ -550,8 +550,8 @@ func TestRegressionNoChevronAndSameHeightForSelectedRow(t *testing.T) {
 	cols := computeWideColumns(99, 2)
 	state := rowState(acct, true, false, now)
 
-	unselected := renderWideAccountRow(acct, state, cols, th.rowNormal, g, false, "", now)
-	selected := renderWideAccountRow(acct, state, cols, th.rowSelected, g, false, "", now)
+	unselected := renderWideAccountRow(acct, state, cols, th.rowNormal, g, false, "", 0, now)
+	selected := renderWideAccountRow(acct, state, cols, th.rowSelected, g, false, "", 0, now)
 
 	if strings.Contains(selected, "›") || strings.Contains(selected, "▸") || strings.Contains(selected, "❯") {
 		t.Fatalf("selected row must not contain arrow/chevron cursor:\n%s", selected)
@@ -566,7 +566,7 @@ func TestRegressionNoChevronAndSameHeightForSelectedRow(t *testing.T) {
 	}
 
 	// Also verify narrow expanded selected row has no chevron on any line.
-	narrowSel := renderNarrowAccountRow(acct, state, true, 42, th.rowSelected, g, false, "", now)
+	narrowSel := renderNarrowAccountRow(acct, state, true, 42, th.rowSelected, g, false, "", 0, now)
 	if strings.Contains(narrowSel, "›") || strings.Contains(narrowSel, "▸") {
 		t.Fatalf("narrow selected row must not contain chevron:\n%s", narrowSel)
 	}
@@ -1282,5 +1282,21 @@ func TestDialogAddSignInRecheckNotFound(t *testing.T) {
 	recheckView := m.View()
 	if !strings.Contains(recheckView, "No login found yet.") || !strings.Contains(recheckView, "Claude Code is not") {
 		t.Fatalf("expected not-found warning in dialog:\n%s", recheckView)
+	}
+}
+
+func TestLoadingBarShimmerMoves(t *testing.T) {
+	th := newTheme(true)
+	g := newGlyphs(true, false)
+	a := renderLoadingBar(10, 0, th.rowNormal, g, true)
+	b := renderLoadingBar(10, 4, th.rowNormal, g, true)
+	if a == b {
+		t.Fatalf("shimmer did not move between frames: %q", a)
+	}
+	if strings.Count(b, g.barFill) != 3 {
+		t.Fatalf("want a 3-cell highlight, got %q", b)
+	}
+	if plain := renderLoadingBar(10, -1, th.rowNormal, g, true); strings.Contains(plain, g.barFill) {
+		t.Fatalf("static loading bar should have no highlight: %q", plain)
 	}
 }

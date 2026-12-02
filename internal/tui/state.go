@@ -39,6 +39,8 @@ type windowView struct {
 	resetDur  time.Duration // positive duration until reset
 	level     barLevel
 	noReading bool
+	loading   bool // placeholder while the first reading is fetched
+	frame     int  // animation frame for the loading shimmer
 }
 
 // isAPIKey reports whether an account entry represents an API-key slot (no usage).
@@ -189,6 +191,17 @@ func defaultNoReadingWindows() []windowView {
 		{label: "5h", timeLeft: -1, noReading: true},
 		{label: "7d", timeLeft: -1, noReading: true},
 	}
+}
+
+// loadingWindows returns the placeholder windows shown while the first reading
+// is fetched; they are noReading windows with a shimmer at the given frame.
+func loadingWindows(frame int) []windowView {
+	ws := defaultNoReadingWindows()
+	for i := range ws {
+		ws[i].loading = true
+		ws[i].frame = frame
+	}
+	return ws
 }
 
 // lowestWindow returns the window with the least quota remaining.

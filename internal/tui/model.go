@@ -151,6 +151,7 @@ type Model struct {
 	execTerminal func(tea.ExecCommand, tea.ExecCallback) tea.Cmd
 
 	spinner spinner.Model
+	frame   int // ticks since start; drives the loading shimmer
 	glyphs  glyphs
 	theme   theme
 	keys    keyMap
@@ -707,6 +708,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		var cmd tea.Cmd
 		m.spinner, cmd = m.spinner.Update(msg)
+		m.frame++
 		if m.hasReadingRows() {
 			m.syncViewport()
 		}
@@ -1485,9 +1487,9 @@ func (m *Model) syncViewport() {
 
 			var block string
 			if m.layout.mode == layoutWide {
-				block = renderWideAccountRow(a, state, cols, rs, m.glyphs, m.noColor, m.spinner.View(), m.now)
+				block = renderWideAccountRow(a, state, cols, rs, m.glyphs, m.noColor, m.spinner.View(), m.frame, m.now)
 			} else {
-				block = renderNarrowAccountRow(a, state, selected, m.layout.contentW, rs, m.glyphs, m.noColor, m.spinner.View(), m.now)
+				block = renderNarrowAccountRow(a, state, selected, m.layout.contentW, rs, m.glyphs, m.noColor, m.spinner.View(), m.frame, m.now)
 			}
 
 			blockLines := strings.Split(block, "\n")
