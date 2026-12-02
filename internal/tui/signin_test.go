@@ -406,8 +406,12 @@ func withT3Script(t *testing.T, m Model, script string, vars map[string]string) 
 	}
 	base := filepath.Join(t.TempDir(), "t3")
 	envMap["T3CODE_HOME"] = base
-	stub := filepath.Join(t.TempDir(), "agy")
+	// An old-runtime layout: the ACP server with its harness beside it.
+	stub := filepath.Join(t.TempDir(), "agy_acp_server.par")
 	if err := store.WriteBytesAtomic(stub, []byte(script), 0o700, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.WriteBytesAtomic(filepath.Join(filepath.Dir(stub), "localharness_external"), []byte("x"), 0o700, false); err != nil {
 		t.Fatal(err)
 	}
 	settings := map[string]any{"providerInstances": map[string]any{
@@ -680,11 +684,21 @@ func TestSignInDialogPastesCodeThenWaitsForBrowser(t *testing.T) {
 	if !m.dlg.needCode || !strings.Contains(m.View(), "Paste the code first.") {
 		t.Fatal("an empty code must be refused")
 	}
-	m, _ = press(t, m, keyType(tea.KeyCtrlL))
-	if m.dlg.showAuthURL {
-		t.Fatal("ctrl+l must hide the link")
+	var copied []string
+	copyOK := true
+	prevCopy := copyToClipboard
+	copyToClipboard = func(s string) bool { copied = append(copied, s); return copyOK }
+	t.Cleanup(func() { copyToClipboard = prevCopy })
+	m, c := press(t, m, keyType(tea.KeyCtrlL))
+	if c == nil {
+		t.Fatal("ctrl+l must copy the link")
 	}
-	m, c := press(t, m, keyType(tea.KeyCtrlO))
+	next, _ = m.Update(c())
+	m = next.(Model)
+	if len(copied) != 1 || copied[0] != tuiAgyURL || !strings.Contains(m.View(), "Link copied.") {
+		t.Fatalf("copied %v\n%s", copied, m.View())
+	}
+	m, c = press(t, m, keyType(tea.KeyCtrlO))
 	if c == nil {
 		t.Fatal("ctrl+o must open the link")
 	}
@@ -707,7 +721,7 @@ func TestSignInDialogPastesCodeThenWaitsForBrowser(t *testing.T) {
 	}
 	view = m.View()
 	for _, want := range []string{"Sign in " + m.glyphs.sep + " T3 Code (2/2)", m.glyphs.done + " Antigravity (agy) saved",
-		"Finish sign-in in your browser...", "o open", "l link"} {
+		"Finish sign-in in your browser...", "o open", "l copy link"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("missing %q in\n%s", want, view)
 		}
@@ -715,9 +729,16 @@ func TestSignInDialogPastesCodeThenWaitsForBrowser(t *testing.T) {
 	if strings.Contains(view, "state=t3") {
 		t.Fatal("the link stays hidden when the browser opened")
 	}
-	m, _ = press(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("l")})
-	if !strings.Contains(m.View(), "state=t3") {
-		t.Fatal("l must show the link")
+	// When the copy can't be confirmed, the link is shown instead.
+	copyOK = false
+	m, c = press(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("l")})
+	if c == nil {
+		t.Fatal("l must copy the link")
+	}
+	next, _ = m.Update(c())
+	m = next.(Model)
+	if copied[len(copied)-1] != tuiT3URL || !strings.Contains(m.View(), "state=t3") || !strings.Contains(m.View(), "Couldn't confirm the copy") {
+		t.Fatalf("l fallback:\n%s", m.View())
 	}
 	// Stray keys don't act while the sign-in runs.
 	m, _ = press(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("q")})
@@ -951,5 +972,36 @@ func TestSwitchSingleTargetMovesActiveDot(t *testing.T) {
 		if a.Active != (a.Number == 1) {
 			t.Fatalf("expected work active after T3-only switch back: %+v", a)
 		}
+	}
+}
+
+// T3 Code's agy CLI runtime signs in with a pasted code, like agy, so its step
+// shows the code box instead of waiting for the browser.
+func TestSignInDialogT3CLIRuntimeAsksForCode(t *testing.T) {
+	m, _, _, _ := signInModel(t, "work")
+	m.env.OpenBrowser = func(string) error { return nil }
+	t3 := provider.Target{ID: "t3:antigravity", Name: "T3 Code", Short: "T3 Code"}
+	got := make(chan string, 1)
+	m, cmd := m.startAuthFlow(&provider.Antigravity{}, "Switched to work@example.com", func(env *provider.Env) error {
+		env.AuthUI.Step(provider.AuthStep{Index: 1, Total: 1, Target: t3, Account: "work@example.com", NeedsCode: true})
+		env.AuthUI.OpenURL(tuiT3URL, true)
+		code, err := env.AuthUI.ReadCode(env.Ctx)
+		if err != nil {
+			return provider.Fail("Sign-in cancelled.")
+		}
+		got <- code
+		return nil
+	})
+	m = drainAuth(t, m, cmd)
+	if m.dlg.signInPhase != signInNeedCode || !strings.Contains(m.View(), "Paste the code below.") {
+		t.Fatalf("phase=%v\n%s", m.dlg.signInPhase, m.View())
+	}
+	m = typeText(t, m, "4/0-t3code")
+	m, _ = press(t, m, keyType(tea.KeyEnter))
+	if c := <-got; c != "4/0-t3code" {
+		t.Fatalf("code = %q", c)
+	}
+	for m.auth != nil {
+		m = nextAuthMsg(t, m)
 	}
 }

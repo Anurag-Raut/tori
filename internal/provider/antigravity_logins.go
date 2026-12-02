@@ -27,7 +27,10 @@ import (
 //
 //	agy and the Antigravity App: OS keyring entry gemini/antigravity, else the
 //	  token files agy and the App use when no keyring is available.
-//	T3 Code: <profile>/antigravity-acp/acp_token.json.
+//	T3 Code: <profile>/antigravity-acp/antigravity-oauth-token (agy's format,
+//	  T3 Code 0.1.11 and later) or acp_token.json (the old runtime). Which file
+//	  is used follows the instance's runtime; a saved login of the other kind
+//	  is not reused.
 
 const (
 	agyAppTokenRel = ".gemini/jetski-standalone-oauth-token"
@@ -112,12 +115,12 @@ func (g *Antigravity) readAgyLive(env *Env) (liveLogin, bool) {
 	return liveLogin{}, false
 }
 
-func t3TokenPath(env *Env, instanceID string) string {
-	profile := t3ProfileDir(env, instanceID)
+func t3TokenPath(env *Env, t Target) string {
+	profile := t3ProfileDir(env, t3InstanceID(t))
 	if profile == "" {
 		return ""
 	}
-	return filepath.Join(profile, "antigravity-acp", "acp_token.json")
+	return t3TokenFile(profile, t3UsesCLI(env, t.t3))
 }
 
 func t3InstanceID(t Target) string { return strings.TrimPrefix(t.ID, t3TargetPrefix) }
@@ -130,12 +133,27 @@ func parseT3Login(raw []byte, where string) (liveLogin, bool) {
 	return liveLogin{raw: raw, fp: fingerprintOf(getString(doc, "refresh_token")), where: where}, true
 }
 
+// t3LoginIsCLI reports whether a T3 Code login is in agy's format (a token
+// object) rather than the old flat acp_token.json.
+func t3LoginIsCLI(raw []byte) bool {
+	var doc map[string]any
+	return json.Unmarshal(raw, &doc) == nil && getMap(doc, "token") != nil
+}
+
+// parseT3LoginAny parses a T3 Code login of either format.
+func parseT3LoginAny(raw []byte, where string) (liveLogin, bool) {
+	if t3LoginIsCLI(raw) {
+		return parseAgyLogin(raw, where)
+	}
+	return parseT3Login(raw, where)
+}
+
 // readLive returns a target's current login.
 func (g *Antigravity) readLive(env *Env, t Target) (liveLogin, bool) {
 	if !t.IsT3() {
 		return g.readAgyLive(env)
 	}
-	p := t3TokenPath(env, t3InstanceID(t))
+	p := t3TokenPath(env, t)
 	if p == "" {
 		return liveLogin{}, false
 	}
@@ -143,16 +161,19 @@ func (g *Antigravity) readLive(env *Env, t Target) (liveLogin, bool) {
 	if err != nil {
 		return liveLogin{}, false
 	}
-	return parseT3Login(raw, p)
+	return parseT3LoginAny(raw, p)
 }
 
 // writeLive makes raw the target's login. prior is where the target's current
 // login was read from (zero when there is none).
 func (g *Antigravity) writeLive(env *Env, t Target, raw []byte, prior liveLogin) error {
 	if t.IsT3() {
-		p := t3TokenPath(env, t3InstanceID(t))
+		p := t3TokenPath(env, t)
 		if p == "" {
 			return Fail("can't find T3 Code's data folder.")
+		}
+		if t3LoginIsCLI(raw) != t3UsesCLI(env, t.t3) {
+			return Fail("this saved T3 Code login is for a different Antigravity runtime; sign in again.")
 		}
 		if _, _, _, err := t3PrepareProfile(env, t.t3); err != nil {
 			return Failf("can't prepare T3 Code's profile folder (%v).", err)
@@ -203,6 +224,19 @@ func loginFile(t Target) string {
 
 func loginRel(t Target) string  { return filepath.Join("logins", loginFile(t)+".enc") }
 func loginName(t Target) string { return secretName("antigravity", loginFile(t)) }
+
+// savedLoginFor is savedLogin, except that a T3 Code login saved for the other
+// runtime counts as missing, so the target signs in again.
+func (g *Antigravity) savedLoginFor(env *Env, slot store.Slot, t Target) ([]byte, bool, error) {
+	raw, has, err := g.savedLogin(env, slot, t)
+	if err != nil || !has || !t.IsT3() {
+		return raw, has, err
+	}
+	if t3LoginIsCLI(raw) != t3UsesCLI(env, t.t3) {
+		return nil, false, nil
+	}
+	return raw, true, nil
+}
 
 // savedLogin returns the slot's saved login for a target.
 func (g *Antigravity) savedLogin(env *Env, slot store.Slot, t Target) ([]byte, bool, error) {
@@ -265,6 +299,14 @@ func (g *Antigravity) t3ExchangeToken(env *Env, raw []byte) (agyToken, error) {
 	if env.DisableNetwork {
 		return agyToken{}, errors.New("network is off")
 	}
+	if t3LoginIsCLI(raw) {
+		// Tori can't refresh agy's login, so only a fresh access token is used.
+		tok, ok := parseAgyToken(raw)
+		if !ok || !agyTokenFresh(tok, env.now()) {
+			return agyToken{}, errors.New("the T3 Code login's access token has expired")
+		}
+		return tok, nil
+	}
 	var f struct {
 		ClientID     string `json:"client_id"`
 		ClientSecret string `json:"client_secret"`
@@ -316,6 +358,11 @@ func (g *Antigravity) t3ExchangeToken(env *Env, raw []byte) (agyToken, error) {
 // t3Email looks up the email of a T3 Code login. It exchanges the refresh token
 // for an access token that is used once and never stored.
 func (g *Antigravity) t3Email(env *Env, raw []byte) (string, error) {
+	if t3LoginIsCLI(raw) {
+		if l, ok := parseAgyLogin(raw, ""); ok && l.email != "" {
+			return l.email, nil
+		}
+	}
 	tok, err := g.t3ExchangeToken(env, raw)
 	if err != nil {
 		var he *HTTPError
@@ -416,7 +463,7 @@ var (
 )
 
 // ReconcileLive detects when T3 Code's runtime rotated a live refresh token in
-// acp_token.json, identifies its email once, and updates the matching slot's
+// its login file, identifies its email once, and updates the matching slot's
 // saved login and fingerprint so active tracking stays accurate.
 func (g *Antigravity) ReconcileLive(env *Env, accts []store.Slot) []store.Slot {
 	if env.DisableNetwork || len(accts) == 0 {

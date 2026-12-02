@@ -35,6 +35,10 @@ func TestMain(m *testing.M) {
 const fakeAuthURL = "https://accounts.google.com/o/oauth2/v2/auth?client_id=fake&state=x"
 
 func runFakeACP(mode string) {
+	if slices.Contains(os.Args[1:], "--login") {
+		runFakeLogin(mode)
+		return
+	}
 	logPath := os.Getenv("TORI_FAKE_LOG")
 	logf := func(format string, a ...any) {
 		if logPath == "" {
@@ -114,6 +118,58 @@ func runFakeACP(mode string) {
 	}
 }
 
+// fakeLoginToken is the login file the agy CLI runtime writes.
+func fakeLoginToken(code string) []byte {
+	return []byte(`{"token":{"access_token":"fake-at","token_type":"Bearer","refresh_token":"fake-rt-` + code +
+		`","expiry":"2099-01-01T00:00:00Z"},"auth_method":"consumer"}`)
+}
+
+// runFakeLogin behaves like `agy acp --gemini-dir D --app-data-dir antigravity-acp --login`.
+// Modes: "loginfail" exits non-zero without writing; "nologin" exits 0 without writing.
+func runFakeLogin(mode string) {
+	logPath := os.Getenv("TORI_FAKE_LOG")
+	logf := func(format string, a ...any) {
+		if f, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil && logPath != "" {
+			fmt.Fprintf(f, format+"\n", a...)
+			f.Close()
+		}
+	}
+	_, gemini := os.LookupEnv("GEMINI_API_KEY")
+	_, ssh := os.LookupEnv("SSH_CONNECTION")
+	_, disp := os.LookupEnv("DISPLAY")
+	_, wl := os.LookupEnv("WAYLAND_DISPLAY")
+	logf("login args=%v ssh=%v noupdate=%q display=%v wayland=%v gemini_key=%v", os.Args[1:], ssh,
+		os.Getenv("AGY_CLI_DISABLE_AUTO_UPDATE"), disp, wl, gemini)
+	args := os.Args[1:]
+	if len(args) != 6 || args[0] != "acp" || args[1] != "--gemini-dir" || args[3] != "--app-data-dir" ||
+		args[4] != "antigravity-acp" || args[5] != "--login" {
+		fmt.Fprintln(os.Stderr, "bad args")
+		os.Exit(2)
+	}
+	fmt.Println("Open this link in a browser to log in with Google:")
+	fmt.Println()
+	os.Stdout.WriteString("  https://accounts.google.com/o/oauth2/auth?client_id=fake&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code\n")
+	fmt.Println()
+	fmt.Println("Then paste the authorization code, or the full URL of the page you land on, and press Enter:")
+	line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+	code := strings.TrimSpace(line)
+	if code == "" {
+		fmt.Println("login cancelled: no authorization code was entered")
+		os.Exit(1)
+	}
+	logf("code %s", code)
+	switch mode {
+	case "loginfail":
+		fmt.Println("couldn't log in: exchange failed")
+		os.Exit(3)
+	case "nologin":
+		return
+	}
+	dir := filepath.Join(args[2], "antigravity-acp")
+	_ = os.MkdirAll(dir, 0o700)
+	_ = os.WriteFile(filepath.Join(dir, t3CLITokenFile), fakeLoginToken(code), 0o600)
+}
+
 // syncBuilder is a strings.Builder safe to read while the runtime's link is printed.
 type syncBuilder struct {
 	mu sync.Mutex
@@ -163,7 +219,10 @@ func newT3Fixture(t *testing.T, mode string) *t3Fixture {
 	f.t3 = filepath.Join(t.TempDir(), "t3")
 	envMap["T3CODE_HOME"] = f.t3
 	f.log = filepath.Join(t.TempDir(), "fake.log")
-	f.bin = fakeRuntimeLink(t, "agy")
+	// An old-runtime (ACP server + harness) layout; CLI-runtime tests use newCLILoginFixture.
+	server, harness := t3ExeNames(env)
+	f.bin = fakeRuntimeLink(t, strings.TrimSuffix(server, ".exe"))
+	touch(t, filepath.Join(filepath.Dir(f.bin), harness))
 	f.writeSettings(t, map[string]any{
 		"antigravity": map[string]any{"driver": "antigravity", "enabled": true, "config": map[string]any{"binaryPath": f.bin}},
 	})
@@ -219,11 +278,12 @@ func TestT3DirsAndProfile(t *testing.T) {
 	if got, want := t3BaseDir(env), filepath.Join(env.Home, ".t3"); got != want {
 		t.Fatalf("base = %q, want %q", got, want)
 	}
-	envMap["T3CODE_HOME"] = "/custom/t3"
-	if got := t3BaseDir(env); got != "/custom/t3" {
+	custom := filepath.Join(t.TempDir(), "custom", "t3") // absolute on every OS
+	envMap["T3CODE_HOME"] = custom
+	if got := t3BaseDir(env); got != custom {
 		t.Fatalf("base = %q", got)
 	}
-	if got, want := t3StateDir(env), filepath.Join("/custom/t3", "userdata"); got != want {
+	if got, want := t3StateDir(env), filepath.Join(custom, "userdata"); got != want {
 		t.Fatalf("state = %q, want %q", got, want)
 	}
 	// The default instance maps to the folder name T3 Code itself uses.
@@ -353,7 +413,7 @@ func TestT3RuntimeResolutionOrder(t *testing.T) {
 	// A custom path wins over everything. agy means the CLI.
 	agy := touch(t, filepath.Join(t.TempDir(), "agy.exe"))
 	rt, err = t3ResolveRuntime(env, t3Instance{ID: "x", BinaryPath: agy})
-	if err != nil || rt.Harness != "" || !reflect.DeepEqual(rt.Args, []string{"acp"}) {
+	if err != nil || rt.Harness != "" || !rt.CLI {
 		t.Fatalf("custom agy = %+v err=%v", rt, err)
 	}
 	other := touch(t, filepath.Join(t.TempDir(), "custom_server"))
@@ -525,7 +585,7 @@ func TestT3SignInSwitchesThroughRuntime(t *testing.T) {
 	}
 	logText, _ := os.ReadFile(f.log)
 	tmpHome := string(logText)
-	for _, want := range []string{"args=[acp]", "browser=\"'/opt/tori/tori' __open-url %s\"", "force=\"1\"", "gemini_key=\"\""} {
+	for _, want := range []string{"args=[--uid=]", "browser=\"'/opt/tori/tori' __open-url %s\"", "force=\"1\"", "gemini_key=\"\""} {
 		if !strings.Contains(tmpHome, want) {
 			t.Fatalf("runtime saw %s missing in %s", want, logText)
 		}

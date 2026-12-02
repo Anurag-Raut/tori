@@ -258,7 +258,7 @@ func (g *Antigravity) startT3(env *Env, ctx context.Context, in t3Instance, prof
 	if err != nil {
 		return nil, false, "", Failf("can't find Tori's own path (%v).", err)
 	}
-	cmd := exec.Command(rt.Path, rt.Args...)
+	cmd := exec.Command(rt.Path, rt.launchArgs(profile)...)
 	cmd.Dir = profile
 	cmd.Env = t3SpawnEnv(env, env.procEnviron(), rt, profile, tmp, t3BrowserCommand(exe, env.GOOS == "windows"))
 	_ = acp
@@ -330,11 +330,18 @@ func (g *Antigravity) signInT3Fresh(env *Env, step AuthStep) ([]byte, error) {
 	ctx, stopSig := signal.NotifyContext(env.context(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stopSig()
 	t := step.Target
-	if env.AuthUI != nil {
-		env.AuthUI.Step(step)
-	} else {
-		env.say("%s", stepTitle(step, t.Name))
-		env.say("Waiting for browser sign-in... (Ctrl+C to cancel)")
+	rt, rerr := t3ResolveRuntime(env, t.t3)
+	if rerr != nil {
+		return nil, Fail(rerr.Error())
+	}
+	cli := rt.CLI
+	if !cli {
+		if env.AuthUI != nil {
+			env.AuthUI.Step(step)
+		} else {
+			env.say("%s", stepTitle(step, t.Name))
+			env.say("Waiting for browser sign-in... (Ctrl+C to cancel)")
+		}
 	}
 	parent := filepath.Join(env.Root, "tmp")
 	if err := os.MkdirAll(parent, 0o700); err != nil {
@@ -346,19 +353,57 @@ func (g *Antigravity) signInT3Fresh(env *Env, step AuthStep) ([]byte, error) {
 	}
 	defer os.RemoveAll(tmp)
 	_ = os.Chmod(tmp, 0o700)
-	c, _, _, err := g.startT3(env, ctx, t.t3, tmp)
-	if err != nil {
-		return nil, err
+	if cli {
+		if err := g.t3CLILogin(env, ctx, rt, tmp, step); err != nil {
+			return nil, err
+		}
+	} else {
+		c, _, _, err := g.startT3(env, ctx, t.t3, tmp)
+		if err != nil {
+			return nil, err
+		}
+		defer c.stop()
+		if _, err := c.call(ctx, "authenticate", map[string]any{"methodId": t3AuthOAuth}, acpAuthTimeout); err != nil {
+			return nil, g.acpFail(err, "finish Google sign-in in T3 Code")
+		}
 	}
-	defer c.stop()
-	if _, err := c.call(ctx, "authenticate", map[string]any{"methodId": t3AuthOAuth}, acpAuthTimeout); err != nil {
-		return nil, g.acpFail(err, "finish Google sign-in in T3 Code")
-	}
-	raw, err := os.ReadFile(filepath.Join(tmp, "antigravity-acp", "acp_token.json"))
+	raw, err := os.ReadFile(t3TokenFile(tmp, cli))
 	if err != nil {
 		return nil, Fail("Google finished, but T3 Code's runtime saved no login.")
 	}
 	return raw, nil
+}
+
+// t3CLILogin runs the agy CLI runtime's own `--login` in the temporary profile
+// tmp. DISPLAY and WAYLAND_DISPLAY are dropped so the CLI prints the link and
+// reads the code instead of opening a browser itself; SSH_CONNECTION (from
+// t3SpawnEnv) keeps the login in a file in tmp instead of the OS keyring.
+func (g *Antigravity) t3CLILogin(env *Env, ctx context.Context, rt *t3Runtime, tmp string, step AuthStep) error {
+	if env.RunCommand == nil {
+		return Fail("can't run external commands here")
+	}
+	acp, acpTmp, err := t3PrepareProfileAt(tmp)
+	if err != nil {
+		return Failf("can't prepare T3 Code's profile folder (%v).", err)
+	}
+	_ = acp
+	exe, err := env.executable()
+	if err != nil {
+		return Failf("can't find Tori's own path (%v).", err)
+	}
+	cmd := exec.CommandContext(ctx, rt.Path, append(rt.launchArgs(tmp), "--login")...)
+	cmd.Dir = tmp
+	full := t3SpawnEnv(env, env.procEnviron(), rt, tmp, acpTmp, t3BrowserCommand(exe, env.GOOS == "windows"))
+	cmd.Env = make([]string, 0, len(full))
+	for _, kv := range full {
+		k, _, _ := strings.Cut(kv, "=")
+		if strings.EqualFold(k, "DISPLAY") || strings.EqualFold(k, "WAYLAND_DISPLAY") {
+			continue
+		}
+		cmd.Env = append(cmd.Env, kv)
+	}
+	step.NeedsCode = true
+	return g.codeLogin(env, ctx, cmd, step, step.Target.Name)
 }
 
 // signOutT3 signs T3 Code's instance out through its own runtime.

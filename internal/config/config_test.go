@@ -103,5 +103,13 @@ func TestDisclaimerLines(t *testing.T) {
 	if !strings.Contains(joined, DisclaimerTail) {
 		t.Fatal("missing DisclaimerTail")
 	}
+	for _, want := range []string{"internal quota API", "flagged", "suspended"} {
+		if !strings.Contains(DisclaimerTool["antigravity"], want) {
+			t.Fatalf("antigravity warning must mention %q", want)
+		}
+	}
+	if UsageEnabled(t.TempDir(), "antigravity") {
+		t.Fatal("antigravity meters must be off by default")
+	}
 	_ = filepath.Base(joined)
 }

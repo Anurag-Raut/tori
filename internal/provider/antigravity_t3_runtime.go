@@ -3,6 +3,7 @@ package provider
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,11 +12,99 @@ import (
 // t3Runtime is a resolved antigravity-acp program and how to start it.
 type t3Runtime struct {
 	Path    string
-	Harness string // localharness_external, or "" for the agy CLI
-	Args    []string
+	Harness string   // localharness_external, or "" for the agy CLI
+	Args    []string // the old runtime's fixed arguments
+	CLI     bool     // the agy CLI runtime, used by T3 Code 0.1.11 and later
+}
+
+// The login file each runtime keeps in <profile>/antigravity-acp/.
+const (
+	t3CLITokenFile    = "antigravity-oauth-token"
+	t3LegacyTokenFile = "acp_token.json"
+)
+
+// launchArgs returns the runtime's arguments for a profile folder.
+func (rt *t3Runtime) launchArgs(profile string) []string {
+	if rt.CLI {
+		return []string{"acp", "--gemini-dir", profile, "--app-data-dir", "antigravity-acp"}
+	}
+	return rt.Args
+}
+
+// t3TokenFile is the login file for a runtime kind.
+func t3TokenFile(profile string, cli bool) string {
+	name := t3LegacyTokenFile
+	if cli {
+		name = t3CLITokenFile
+	}
+	return filepath.Join(profile, "antigravity-acp", name)
+}
+
+// t3UsesCLI reports whether the instance's runtime is the agy CLI.
+func t3UsesCLI(env *Env, in t3Instance) bool {
+	rt, err := t3ResolveRuntime(env, in)
+	return err == nil && rt.CLI
+}
+
+// t3CLIName is the executable name in a managed agy CLI release.
+func t3CLIName(env *Env) string {
+	if env.GOOS == "windows" {
+		return "agy.exe"
+	}
+	return "antigravity"
+}
+
+// t3ManagedCLI returns the agy CLI path of a release folder when its install
+// record is valid, as T3 Code checks it.
+func t3ManagedCLI(env *Env, v, id string) (string, bool) {
+	f, err := os.Open(filepath.Join(v, ".install-complete.json"))
+	if err != nil {
+		return "", false
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, 8*1024+1))
+	if err != nil || len(raw) > 8*1024 {
+		return "", false
+	}
+	var rec struct {
+		ReleaseID  string `json:"releaseId"`
+		Version    string `json:"version"`
+		Executable struct {
+			Name  string `json:"name"`
+			Bytes int64  `json:"bytes"`
+		} `json:"executable"`
+	}
+	if json.Unmarshal(raw, &rec) != nil || rec.ReleaseID != id || strings.TrimSpace(rec.Version) == "" {
+		return "", false
+	}
+	name := rec.Executable.Name
+	if name != t3CLIName(env) || strings.ContainsAny(name, `/\`) || rec.Executable.Bytes <= 0 {
+		return "", false
+	}
+	exe := filepath.Join(v, name)
+	st, err := os.Stat(exe)
+	if err != nil || !st.Mode().IsRegular() || st.Size() != rec.Executable.Bytes {
+		return "", false
+	}
+	return exe, true
 }
 
 var errT3NoRuntime = errors.New("Install Antigravity in T3 Code's settings first.")
+
+// expandHome expands a leading ~ the way T3 Code does: "~", "~/x" and `~\x`.
+func expandHome(env *Env, p string) string {
+	p = strings.TrimSpace(p)
+	if env.Home == "" {
+		return p
+	}
+	if p == "~" {
+		return env.Home
+	}
+	if strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
+		return filepath.Join(env.Home, p[2:])
+	}
+	return p
+}
 
 func isAgyName(path string) bool {
 	base := strings.ToLower(filepath.Base(strings.ReplaceAll(path, "\\", "/")))
@@ -56,7 +145,7 @@ func (rt *t3Runtime) withArgs(env *Env) *t3Runtime {
 // installed, then the server on PATH. It never downloads anything.
 func t3ResolveRuntime(env *Env, in t3Instance) (*t3Runtime, error) {
 	server, harness := t3ExeNames(env)
-	if p := in.BinaryPath; p != "" {
+	if p := expandHome(env, in.BinaryPath); p != "" {
 		resolved := p
 		if !strings.ContainsAny(p, `/\`) && env.LookPath != nil {
 			if lp, err := env.LookPath(p); err == nil {
@@ -66,12 +155,15 @@ func t3ResolveRuntime(env *Env, in t3Instance) (*t3Runtime, error) {
 		if !fileExists(resolved) {
 			return nil, errors.New("T3 Code's custom Antigravity path doesn't exist. Fix it in T3 Code's settings.")
 		}
-		if isAgyName(resolved) {
-			return &t3Runtime{Path: resolved, Args: []string{"acp"}}, nil
+		// Like T3 Code, a link counts when its own name or its target's name is
+		// agy; the link itself is started, since launchers dispatch by name.
+		real, rerr := filepath.EvalSymlinks(resolved)
+		if isAgyName(resolved) || rerr == nil && isAgyName(real) {
+			return &t3Runtime{Path: resolved, CLI: true}, nil
 		}
 		h := filepath.Join(filepath.Dir(resolved), harness)
 		if !fileExists(h) {
-			return nil, errors.New("T3 Code's custom Antigravity path has no localharness_external next to it.")
+			return nil, errors.New("T3 Code's custom Antigravity path isn't the agy CLI. Point it at agy (or antigravity) in T3 Code's settings.")
 		}
 		return (&t3Runtime{Path: resolved, Harness: h}).withArgs(env), nil
 	}
@@ -90,6 +182,9 @@ func t3ResolveRuntime(env *Env, in t3Instance) (*t3Runtime, error) {
 				return nil, errT3NoRuntime
 			}
 			v := filepath.Join(dir, "versions", id)
+			if exe, ok := t3ManagedCLI(env, v, id); ok {
+				return &t3Runtime{Path: exe, CLI: true}, nil
+			}
 			if fileExists(filepath.Join(v, server)) && fileExists(filepath.Join(v, harness)) {
 				return (&t3Runtime{Path: filepath.Join(v, server), Harness: filepath.Join(v, harness)}).withArgs(env), nil
 			}
@@ -103,6 +198,9 @@ func t3ResolveRuntime(env *Env, in t3Instance) (*t3Runtime, error) {
 				return (&t3Runtime{Path: p, Harness: h}).withArgs(env), nil
 			}
 		}
+		if p, err := env.LookPath("agy"); err == nil {
+			return &t3Runtime{Path: p, CLI: true}, nil
+		}
 	}
 	return nil, errT3NoRuntime
 }
@@ -113,7 +211,7 @@ var t3RemovedEnv = map[string]bool{
 	"GOOGLE_GENAI_USE_VERTEXAI": true, "GCLOUD_PROJECT": true, "CLOUDSDK_CORE_PROJECT": true,
 	"AGY_ACP_CCPA_PROJECT": true, "AGY_ACP_ENABLE_OAUTH": true, "GEMINI_HOME": true,
 	"AGY_ACP_FORCE_FILE_STORAGE": true, "ANTIGRAVITY_HARNESS_PATH": true, "BROWSER": true,
-	"PYTHONUNBUFFERED": true, "ELECTRON_RUN_AS_NODE": true, "CHROME_CRASHPAD_PIPE_NAME": true,
+	"PYTHONUNBUFFERED": true, "AGY_CLI_DISABLE_AUTO_UPDATE": true, "ELECTRON_RUN_AS_NODE": true, "CHROME_CRASHPAD_PIPE_NAME": true,
 }
 
 // t3SpawnEnv builds the runtime's environment like T3 Code does. base is a list
@@ -121,9 +219,16 @@ var t3RemovedEnv = map[string]bool{
 func t3SpawnEnv(env *Env, base []string, rt *t3Runtime, profile, acpTmp, browser string) []string {
 	var out []string
 	has := map[string]bool{}
+	ssh := ""
 	for _, kv := range base {
-		k, _, _ := strings.Cut(kv, "=")
+		k, v, _ := strings.Cut(kv, "=")
 		if t3RemovedEnv[strings.ToUpper(k)] {
+			continue
+		}
+		if rt.CLI && strings.ToUpper(k) == "SSH_CONNECTION" {
+			if ssh == "" {
+				ssh = v
+			}
 			continue
 		}
 		has[strings.ToUpper(k)] = true
@@ -154,6 +259,15 @@ func t3SpawnEnv(env *Env, base []string, rt *t3Runtime, profile, acpTmp, browser
 	}
 	if rt.Harness != "" {
 		set("ANTIGRAVITY_HARNESS_PATH", rt.Harness)
+	}
+	if rt.CLI {
+		// Any SSH_CONNECTION makes the CLI keep its login in a file inside the
+		// profile, not in the shared OS keyring that holds the user's real agy login.
+		if ssh == "" {
+			ssh = "127.0.0.1 0 127.0.0.1 0"
+		}
+		set("SSH_CONNECTION", ssh)
+		set("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
 	}
 	if env.GOOS == "windows" {
 		set("TEMP", acpTmp)

@@ -122,7 +122,7 @@ func (g *Antigravity) signInTarget(env *Env, step AuthStep) (liveLogin, error) {
 		if err != nil {
 			return liveLogin{}, err
 		}
-		l, ok := parseT3Login(raw, "")
+		l, ok := parseT3LoginAny(raw, "")
 		if !ok {
 			return liveLogin{}, Fail("Google finished, but T3 Code's runtime saved a login Tori can't read.")
 		}
@@ -338,7 +338,7 @@ func (g *Antigravity) Activate(env *Env, slot store.Slot, accts []store.Slot, _ 
 				continue
 			}
 		}
-		if _, has, _ := g.savedLogin(env, slot, t); !has {
+		if _, has, _ := g.savedLoginFor(env, slot, t); !has {
 			total++
 		}
 	}
@@ -356,7 +356,7 @@ func (g *Antigravity) Activate(env *Env, slot store.Slot, accts []store.Slot, _ 
 				continue
 			}
 		}
-		saved, has, err := g.savedLogin(env, *cur, t)
+		saved, has, err := g.savedLoginFor(env, *cur, t)
 		if err != nil {
 			return out, err
 		}
@@ -365,6 +365,11 @@ func (g *Antigravity) Activate(env *Env, slot store.Slot, accts []store.Slot, _ 
 				return out, err
 			}
 		} else {
+			if t.IsT3() {
+				if _, old, _ := g.savedLogin(env, *cur, t); old {
+					env.say("T3 Code now uses a new Antigravity runtime; sign in to %s once more.", who)
+				}
+			}
 			step++
 			l, err := g.signInTarget(env, AuthStep{Index: step, Total: max(total, step), Target: t, Account: who})
 			if err != nil {

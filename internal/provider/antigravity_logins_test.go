@@ -38,6 +38,7 @@ func newBothFixture(t *testing.T) *bothFixture {
 	if err := store.WriteBytesAtomic(bin, []byte("stub"), 0o700, false); err != nil {
 		t.Fatal(err)
 	}
+	f.useLegacyRuntime(t) // these tests use the old acp_token.json login
 	env.Keyring = f.keyring
 	env.DisableNetwork = false
 	env.RunCommand = func(cmd *exec.Cmd) error { f.ran = append(f.ran, cmd.Args); return nil }

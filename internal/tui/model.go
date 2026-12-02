@@ -780,7 +780,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case installDoneMsg:
 		return m.handleInstallDone(msg)
 
-	case authStepMsg, authURLMsg, authStepDoneMsg, authDoneMsg:
+	case authStepMsg, authURLMsg, authStepDoneMsg, authDoneMsg, linkCopiedMsg:
 		return m.handleAuthMsg(msg)
 
 	case tea.MouseMsg:

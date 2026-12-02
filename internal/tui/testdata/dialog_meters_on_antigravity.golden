@@ -4,10 +4,13 @@
                          |                                                |                         
                          |  Turn on meters for Antigravity?               |                         
                          |                                                |                         
-                         |  ! Antigravity: Google's terms restrict        |                         
-                         |    third-party tools using Antigravity         |                         
-                         |    sign-in; your account may be suspended.     |                         
-                         |    Meters read the signed-in agy login.        |                         
+                         |  ! Antigravity: meters call Google's internal  |                         
+                         |    quota API, not Antigravity's official       |                         
+                         |    interface. Google has said such calls can   |                         
+                         |    get an account flagged. Google's terms      |                         
+                         |    also restrict third-party tools; your       |                         
+                         |    account may be suspended. Turn this on      |                         
+                         |    only if you accept that risk.               |                         
                          |                                                |                         
                          |  You can turn this off any time.               |                         
                          |                                                |                         
