@@ -278,11 +278,12 @@ func TestT3DirsAndProfile(t *testing.T) {
 	if got, want := t3BaseDir(env), filepath.Join(env.Home, ".t3"); got != want {
 		t.Fatalf("base = %q, want %q", got, want)
 	}
-	envMap["T3CODE_HOME"] = "/custom/t3"
-	if got := t3BaseDir(env); got != "/custom/t3" {
+	custom := filepath.Join(t.TempDir(), "custom", "t3") // absolute on every OS
+	envMap["T3CODE_HOME"] = custom
+	if got := t3BaseDir(env); got != custom {
 		t.Fatalf("base = %q", got)
 	}
-	if got, want := t3StateDir(env), filepath.Join("/custom/t3", "userdata"); got != want {
+	if got, want := t3StateDir(env), filepath.Join(custom, "userdata"); got != want {
 		t.Fatalf("state = %q, want %q", got, want)
 	}
 	// The default instance maps to the folder name T3 Code itself uses.
