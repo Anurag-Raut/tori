@@ -258,7 +258,7 @@ func (g *Antigravity) startT3(env *Env, ctx context.Context, in t3Instance, prof
 	if err != nil {
 		return nil, false, "", Failf("can't find Tori's own path (%v).", err)
 	}
-	cmd := exec.Command(rt.Path, rt.Args...)
+	cmd := exec.Command(rt.Path, rt.launchArgs(profile)...)
 	cmd.Dir = profile
 	cmd.Env = t3SpawnEnv(env, env.procEnviron(), rt, profile, tmp, t3BrowserCommand(exe, env.GOOS == "windows"))
 	_ = acp

@@ -353,7 +353,7 @@ func TestT3RuntimeResolutionOrder(t *testing.T) {
 	// A custom path wins over everything. agy means the CLI.
 	agy := touch(t, filepath.Join(t.TempDir(), "agy.exe"))
 	rt, err = t3ResolveRuntime(env, t3Instance{ID: "x", BinaryPath: agy})
-	if err != nil || rt.Harness != "" || !reflect.DeepEqual(rt.Args, []string{"acp"}) {
+	if err != nil || rt.Harness != "" || !rt.CLI {
 		t.Fatalf("custom agy = %+v err=%v", rt, err)
 	}
 	other := touch(t, filepath.Join(t.TempDir(), "custom_server"))
@@ -525,7 +525,7 @@ func TestT3SignInSwitchesThroughRuntime(t *testing.T) {
 	}
 	logText, _ := os.ReadFile(f.log)
 	tmpHome := string(logText)
-	for _, want := range []string{"args=[acp]", "browser=\"'/opt/tori/tori' __open-url %s\"", "force=\"1\"", "gemini_key=\"\""} {
+	for _, want := range []string{"args=[acp --gemini-dir ", "browser=\"'/opt/tori/tori' __open-url %s\"", "force=\"1\"", "gemini_key=\"\""} {
 		if !strings.Contains(tmpHome, want) {
 			t.Fatalf("runtime saw %s missing in %s", want, logText)
 		}

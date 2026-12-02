@@ -11,8 +11,10 @@ import (
 )
 
 // T3 Code runs Google's own antigravity-acp runtime. Tori starts that runtime
-// the way T3 Code does, in a temporary profile, to sign in. A saved login is
-// written into T3 Code's real profile as <profile>/antigravity-acp/acp_token.json,
+// the way T3 Code does, in a temporary profile, to sign in. T3 Code 0.1.11 and
+// later run the agy CLI; older versions run agy_acp_server with a harness.
+// A saved login is written into T3 Code's real profile under antigravity-acp/
+// (antigravity-oauth-token for the CLI, acp_token.json for the old runtime),
 // and the real profile's login is read to save it. Tori also creates the
 // profile's folders and the small settings.json (only when missing), which
 // holds no secret.
