@@ -406,8 +406,12 @@ func withT3Script(t *testing.T, m Model, script string, vars map[string]string) 
 	}
 	base := filepath.Join(t.TempDir(), "t3")
 	envMap["T3CODE_HOME"] = base
-	stub := filepath.Join(t.TempDir(), "agy")
+	// An old-runtime layout: the ACP server with its harness beside it.
+	stub := filepath.Join(t.TempDir(), "agy_acp_server.par")
 	if err := store.WriteBytesAtomic(stub, []byte(script), 0o700, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.WriteBytesAtomic(filepath.Join(filepath.Dir(stub), "localharness_external"), []byte("x"), 0o700, false); err != nil {
 		t.Fatal(err)
 	}
 	settings := map[string]any{"providerInstances": map[string]any{

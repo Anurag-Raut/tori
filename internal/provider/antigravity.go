@@ -205,7 +205,16 @@ func (g *Antigravity) signIn(env *Env, step AuthStep) error {
 	ctx, stopSig := signal.NotifyContext(env.context(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stopSig()
 
-	cmd := exec.CommandContext(ctx, bin, "acp", "--login")
+	return g.codeLogin(env, ctx, exec.CommandContext(ctx, bin, "acp", "--login"), step, agyStepName)
+}
+
+// codeLogin drives a prepared `... --login` command that prints a Google
+// sign-in link and reads the authorization code from stdin. cmd must come from
+// exec.CommandContext(ctx, ...); title names the step in the sign-in header.
+func (g *Antigravity) codeLogin(env *Env, ctx context.Context, cmd *exec.Cmd, step AuthStep, title string) error {
+	if env.RunCommand == nil {
+		return Fail("can't run external commands here")
+	}
 	detach(cmd)
 	cmd.Cancel = func() error { terminateProc(cmd); return nil }
 	cmd.WaitDelay = 2 * time.Second
@@ -257,7 +266,7 @@ func (g *Antigravity) signIn(env *Env, step AuthStep) error {
 	if env.AuthUI != nil {
 		env.AuthUI.Step(step)
 	} else {
-		env.say("%s", stepTitle(step, agyStepName))
+		env.say("%s", stepTitle(step, title))
 	}
 
 	var runErr error

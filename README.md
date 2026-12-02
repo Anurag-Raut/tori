@@ -95,9 +95,9 @@ Codex reads its login at startup, so restart `codex` after switching.
 Tori switches Antigravity in two places, which it calls targets:
 
 - **Antigravity CLI and App (`agy`).** Google's docs say the Antigravity App (desktop 2.x) shares `agy`'s sign-in, so one target covers both.
-- **T3 Code.** T3 Code runs its own copy of Google's Antigravity runtime. Tori never installs or downloads it: install Antigravity in T3 Code's settings first.
+- **T3 Code.** T3 Code runs its own copy of Google's Antigravity runtime. Tori never installs or downloads it: install Antigravity in T3 Code's settings first. Both runtimes work: T3 Code 0.1.10 and earlier, and 0.1.11 and later (tested against 0.1.13). After upgrading T3 Code, each saved account signs in once more for T3 Code.
 
-Like Claude Code and Codex, Tori saves each account's login (encrypted) and swaps it in with one key, with no sign-in page. Tori copies the live login of `agy` (OS keyring entry `gemini`/`antigravity`, or agy's token files) and of T3 Code (`acp_token.json`), and writes it back byte for byte. Logins with the same email are one account, so one slot can hold both an `agy` and a T3 Code login. If an account has no saved login for a target, Tori runs Google's sign-in once (for T3 Code, in a temporary profile that is deleted afterwards) and saves the result. After switching, restart agy and the App, or T3 Code, or start a new chat.
+Like Claude Code and Codex, Tori saves each account's login (encrypted) and swaps it in with one key, with no sign-in page. Tori copies the live login of `agy` (OS keyring entry `gemini`/`antigravity`, or agy's token files) and of T3 Code (its login file), and writes it back byte for byte. Logins with the same email are one account, so one slot can hold both an `agy` and a T3 Code login. If an account has no saved login for a target, Tori runs Google's sign-in once (for T3 Code, in a temporary profile that is deleted afterwards) and saves the result. After switching, restart agy and the App, or T3 Code, or start a new chat.
 
 Gemini CLI, the Antigravity IDE and Antigravity Desktop 1.x are not supported.
 
@@ -142,7 +142,7 @@ tori g cleanup            # lists the files and asks first
 | **Claude Code** | Supported | Supported | Supported | `.credentials.json` (Linux/Windows), macOS Keychain (`Claude Code-credentials`), `CLAUDE_CONFIG_DIR`, and `CLAUDE_SECURESTORAGE_CONFIG_DIR` |
 | **Codex CLI** | Supported | Supported | Supported | ChatGPT OAuth & API keys via `auth.json` and OS keyring (`Codex Auth`). On Windows, Credential Manager's 2,560-byte limit fits API keys only; OAuth logins use `file` (default) or `auto` |
 | **Antigravity CLI and App** | Supported | Supported | Supported | Saves and swaps `agy`'s login (OS keyring entry or token file); the App shares it. Opt-in quota reads the same login |
-| **T3 Code (Antigravity)** | Supported | Supported (untested) | Supported (untested) | Saves and swaps T3 Code's `acp_token.json`; first sign-in uses T3 Code's own copy of Google's runtime. Tori never downloads it |
+| **T3 Code (Antigravity)** | Supported | Supported (untested) | Supported (untested) | Saves and swaps T3 Code's login file (T3 Code 0.1.10 and earlier, and 0.1.11+); first sign-in uses T3 Code's own copy of Google's runtime. Tori never downloads it |
 
 > **macOS Keychain note:** On macOS, the first time `claude`, `codex`, or `agy` reads a Keychain item written by Tori, or Tori reads `agy`'s item or its own vault key, macOS may show a one-time "Allow access" prompt.
 
@@ -231,7 +231,7 @@ No. For Google accounts Tori supports the Antigravity CLI and App (`agy`, which 
 
 ### How does Antigravity account switching work?
 
-Tori saves each account's login, encrypted, and writes it back into `agy`'s keyring entry or token file and into T3 Code's `acp_token.json` for the targets you pick. A sign-in happens only for an account with no saved login. Restart agy and the App, or T3 Code, or start a new chat afterwards. Unverified with real accounts: Google may invalidate a saved refresh token after another sign-in, and a running app may overwrite the swapped login. Tori doesn't rotate Antigravity accounts, and its quota meters are off by default.
+Tori saves each account's login, encrypted, and writes it back into `agy`'s keyring entry or token file and into T3 Code's login file for the targets you pick. A sign-in happens only for an account with no saved login. Restart agy and the App, or T3 Code, or start a new chat afterwards. Unverified with real accounts: Google may invalidate a saved refresh token after another sign-in, and a running app may overwrite the swapped login. Tori doesn't rotate Antigravity accounts, and its quota meters are off by default.
 
 ### Is Tori made by Anthropic, OpenAI, or Google?
 
