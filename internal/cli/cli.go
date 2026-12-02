@@ -28,6 +28,7 @@ const usageText = `usage: tori [command] [args]
   tori usage on|off <c|x|g|all> [--yes]   toggle meters (on shows a disclaimer)
   tori switch                 rotate Claude Code and Codex to their next account
   tori c|x|g <sub>            Claude Code / Codex / Antigravity (e.g. tori g switch work)
+  tori completion bash|zsh|fish   print a shell completion script
   tori help | --version
 
 Per tool: list, status, add [alias], switch <ref>, remove <ref> [--yes], alias <ref> <name|--unset>
@@ -80,6 +81,10 @@ const updateWait = 300 * time.Millisecond
 // ioCfg.Update is set it prints a one-line update notice to stderr afterwards
 // (the picker shows it as a banner instead).
 func Run(env *provider.Env, args []string, version string, ioCfg IO, runTUI func(*provider.Env) int) int {
+	// Shell completion comes first: it must not migrate, write or print notices.
+	if code, handled := runCompletion(env, args, ioCfg); handled {
+		return code
+	}
 	u := ioCfg.Update
 	if u == nil || hasFlag(args, "--json") || (len(args) > 0 && strings.HasPrefix(args[0], "__")) {
 		return run(env, args, version, ioCfg, runTUI)
