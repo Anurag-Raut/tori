@@ -11,7 +11,7 @@
     <a href="LICENSE"><img src="https://img.shields.io/github/license/Anurag-Raut/tori?style=flat-square" alt="License"></a>
   </p>
 
-  <img src="docs/screenshot.png" alt="Tori terminal UI listing Claude Code and Codex accounts with 5-hour and 7-day quota bars, and Antigravity CLI accounts with meters off" width="820">
+  <img src="docs/screenshot.png" alt="Tori terminal UI listing Claude Code, Codex and Antigravity accounts with 5-hour and 7-day quota bars" width="820">
 </div>
 
 ## Features
