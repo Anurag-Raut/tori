@@ -200,6 +200,34 @@ func renderBar(cells []barCellKind, level barLevel, rs rowStyles, g glyphs, noCo
 	return b.String()
 }
 
+// renderLoadingBar renders an empty track with a short highlight sweeping left
+// to right, used as the meter placeholder while a first reading is fetched.
+// With noAnim (frame < 0) it renders a plain track.
+func renderLoadingBar(width, frame int, rs rowStyles, g glyphs, noColor bool) string {
+	if width <= 0 {
+		return ""
+	}
+	if frame < 0 {
+		return renderBar(barCells(0, -1, width), barOK, rs, g, noColor)
+	}
+	trackGlyph := g.barTrack
+	if noColor {
+		trackGlyph = g.barTrackBW
+	}
+	const sweepW = 3
+	period := width + sweepW
+	head := frame % period // highlight covers [head-sweepW, head)
+	var b strings.Builder
+	for i := 0; i < width; i++ {
+		if i < head && i >= head-sweepW {
+			b.WriteString(rs.brand.Render(g.barFill))
+		} else {
+			b.WriteString(rs.track.Render(trackGlyph))
+		}
+	}
+	return b.String()
+}
+
 // formatReset formats a duration until quota reset:
 // under 1h: "42m", under 1d: "1h20m" (or "1h"), otherwise "5d10h" (or "1d").
 // No seconds, no spaces inside a value.
