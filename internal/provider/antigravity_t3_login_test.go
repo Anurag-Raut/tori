@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 )
@@ -14,9 +13,6 @@ import (
 // RunCommand wired and decoys for the real T3 profile and the real agy login.
 func newCLILoginFixture(t *testing.T, mode string) (*t3Fixture, Target, string, string) {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("fake runtime uses unix paths")
-	}
 	f := newT3Fixture(t, mode)
 	f.bin = fakeRuntimeLink(t, "agy")
 	f.writeSettings(t, map[string]any{
