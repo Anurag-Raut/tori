@@ -91,6 +91,21 @@ func t3ManagedCLI(env *Env, v, id string) (string, bool) {
 
 var errT3NoRuntime = errors.New("Install Antigravity in T3 Code's settings first.")
 
+// expandHome expands a leading ~ the way T3 Code does: "~", "~/x" and `~\x`.
+func expandHome(env *Env, p string) string {
+	p = strings.TrimSpace(p)
+	if env.Home == "" {
+		return p
+	}
+	if p == "~" {
+		return env.Home
+	}
+	if strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
+		return filepath.Join(env.Home, p[2:])
+	}
+	return p
+}
+
 func isAgyName(path string) bool {
 	base := strings.ToLower(filepath.Base(strings.ReplaceAll(path, "\\", "/")))
 	for _, ext := range []string{".exe", ".cmd", ".bat"} {
@@ -130,7 +145,7 @@ func (rt *t3Runtime) withArgs(env *Env) *t3Runtime {
 // installed, then the server on PATH. It never downloads anything.
 func t3ResolveRuntime(env *Env, in t3Instance) (*t3Runtime, error) {
 	server, harness := t3ExeNames(env)
-	if p := in.BinaryPath; p != "" {
+	if p := expandHome(env, in.BinaryPath); p != "" {
 		resolved := p
 		if !strings.ContainsAny(p, `/\`) && env.LookPath != nil {
 			if lp, err := env.LookPath(p); err == nil {
@@ -140,12 +155,15 @@ func t3ResolveRuntime(env *Env, in t3Instance) (*t3Runtime, error) {
 		if !fileExists(resolved) {
 			return nil, errors.New("T3 Code's custom Antigravity path doesn't exist. Fix it in T3 Code's settings.")
 		}
-		if isAgyName(resolved) {
+		// Like T3 Code, a link counts when its own name or its target's name is
+		// agy; the link itself is started, since launchers dispatch by name.
+		real, rerr := filepath.EvalSymlinks(resolved)
+		if isAgyName(resolved) || rerr == nil && isAgyName(real) {
 			return &t3Runtime{Path: resolved, CLI: true}, nil
 		}
 		h := filepath.Join(filepath.Dir(resolved), harness)
 		if !fileExists(h) {
-			return nil, errors.New("T3 Code's custom Antigravity path has no localharness_external next to it.")
+			return nil, errors.New("T3 Code's custom Antigravity path isn't the agy CLI. Point it at agy (or antigravity) in T3 Code's settings.")
 		}
 		return (&t3Runtime{Path: resolved, Harness: h}).withArgs(env), nil
 	}

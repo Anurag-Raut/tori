@@ -35,7 +35,10 @@ type t3Instance struct {
 
 // t3BaseDir is T3 Code's data folder: $T3CODE_HOME, else <home>/.t3.
 func t3BaseDir(env *Env) string {
-	if v := strings.TrimSpace(env.getenv("T3CODE_HOME")); v != "" {
+	if v := expandHome(env, env.getenv("T3CODE_HOME")); v != "" {
+		if abs, err := filepath.Abs(v); err == nil {
+			return abs
+		}
 		return v
 	}
 	if env.Home == "" {

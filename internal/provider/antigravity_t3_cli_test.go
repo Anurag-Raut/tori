@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -291,5 +292,47 @@ func TestTargetsListsManagedCLIInstance(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("T3 target missing: %+v", g.Targets(l.env))
+	}
+}
+
+// A custom path may start with ~, and may be a link with another name whose
+// target is agy; both are the CLI, like in T3 Code.
+func TestT3CustomAgyPathForms(t *testing.T) {
+	l := newCLILayout(t, runtime.GOOS, runtime.GOARCH)
+	bin := touch(t, filepath.Join(l.env.Home, ".local", "bin", "agy"))
+	for _, p := range []string{"~/.local/bin/agy", "  ~/.local/bin/agy  "} {
+		rt, err := t3ResolveRuntime(l.env, t3Instance{ID: "x", BinaryPath: p})
+		if err != nil || !rt.CLI || rt.Path != bin {
+			t.Fatalf("%q: %+v err=%v", p, rt, err)
+		}
+	}
+	if runtime.GOOS != "windows" {
+		link := filepath.Join(t.TempDir(), "gagy")
+		if err := os.Symlink(bin, link); err != nil {
+			t.Fatal(err)
+		}
+		rt, err := t3ResolveRuntime(l.env, t3Instance{ID: "x", BinaryPath: link})
+		if err != nil || !rt.CLI || rt.Path != link {
+			t.Fatalf("link: %+v err=%v", rt, err)
+		}
+	}
+	other := touch(t, filepath.Join(t.TempDir(), "something-else"))
+	_, err := t3ResolveRuntime(l.env, t3Instance{ID: "x", BinaryPath: other})
+	if err == nil || !strings.Contains(err.Error(), "isn't the agy CLI") {
+		t.Fatalf("non-agy path: %v", err)
+	}
+}
+
+func TestT3HomeExpandsTilde(t *testing.T) {
+	env, envMap := newTestEnv(t, nil)
+	envMap["T3CODE_HOME"] = "~/t3data"
+	if got, want := t3BaseDir(env), filepath.Join(env.Home, "t3data"); got != want {
+		t.Fatalf("t3BaseDir = %q, want %q", got, want)
+	}
+	if got := expandHome(env, `~\bin\agy.exe`); got != filepath.Join(env.Home, `bin\agy.exe`) {
+		t.Fatalf("backslash form = %q", got)
+	}
+	if got := expandHome(env, "/abs/agy"); got != "/abs/agy" {
+		t.Fatalf("absolute path changed: %q", got)
 	}
 }
