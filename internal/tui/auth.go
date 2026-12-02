@@ -131,7 +131,10 @@ func (m Model) handleAuthMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.dlg.authURL = msg.url
 		m.dlg.authOpened = msg.opened
 		m.dlg.showAuthURL = !msg.opened
-		if m.dlg.authStep.Target.IsT3() {
+		m.dlg.linkNote = ""
+		// Old T3 Code runtimes finish in the browser; agy and T3 Code's agy CLI
+		// runtime need the code pasted back.
+		if m.dlg.authStep.Target.IsT3() && !m.dlg.authStep.NeedsCode {
 			m.dlg.signInPhase = signInBrowser
 			return m, waitAuthEvent(msg.s)
 		}
@@ -139,6 +142,19 @@ func (m Model) handleAuthMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.dlg.needCode = false
 		m.codeInput.Reset()
 		return m, tea.Batch(waitAuthEvent(msg.s), m.codeInput.Focus())
+
+	case linkCopiedMsg:
+		if m.dlg.kind != dialogSignIn || m.dlg.authURL != msg.url {
+			return m, nil
+		}
+		if msg.ok {
+			m.dlg.linkNote = "Link copied."
+		} else {
+			// The terminal may have copied it; show it to be sure.
+			m.dlg.linkNote = "Couldn't confirm the copy; the link is below."
+			m.dlg.showAuthURL = true
+		}
+		return m, nil
 
 	case authStepDoneMsg:
 		msg.s.done = append(msg.s.done, stepName(msg.target)+" saved")
@@ -197,6 +213,15 @@ func (m Model) openAuthURLCmd() tea.Cmd {
 	}
 }
 
+// copyAuthURLCmd copies the sign-in link to the clipboard.
+func (m Model) copyAuthURLCmd() tea.Cmd {
+	u := m.dlg.authURL
+	if u == "" {
+		return nil
+	}
+	return func() tea.Msg { return linkCopiedMsg{url: u, ok: copyToClipboard(u)} }
+}
+
 // handleSignInKey handles keys in the sign-in dialog. Only esc cancels.
 func (m Model) handleSignInKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if msg.Type == tea.KeyEsc {
@@ -211,8 +236,7 @@ func (m Model) handleSignInKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case tea.KeyCtrlO:
 			return m, m.openAuthURLCmd()
 		case tea.KeyCtrlL:
-			m.dlg.showAuthURL = !m.dlg.showAuthURL
-			return m, nil
+			return m, m.copyAuthURLCmd()
 		case tea.KeyEnter:
 			code := strings.TrimSpace(m.codeInput.Value())
 			if code == "" {
@@ -241,7 +265,7 @@ func (m Model) handleSignInKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "o":
 			return m, m.openAuthURLCmd()
 		case "l":
-			m.dlg.showAuthURL = !m.dlg.showAuthURL
+			return m, m.copyAuthURLCmd()
 		}
 	}
 	return m, nil

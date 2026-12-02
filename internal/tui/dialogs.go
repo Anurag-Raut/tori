@@ -83,7 +83,8 @@ type dialogState struct {
 	authURL     string
 	authOpened  bool // the browser opened by itself
 	showAuthURL bool
-	needCode    bool // Enter was pressed with no code
+	linkNote    string // result of copying the link
+	needCode    bool   // Enter was pressed with no code
 }
 
 func (d *dialogState) close() {
@@ -531,6 +532,10 @@ func (m Model) buildDialog() (string, []dialogHit, dialogRect) {
 			spin = m.glyphs.spinStatic
 		}
 		showURL := func() {
+			if m.dlg.linkNote != "" {
+				lines = append(lines, "")
+				addWrapped(m.dlg.linkNote, m.theme.dim)
+			}
 			if !m.dlg.showAuthURL || m.dlg.authURL == "" {
 				return
 			}
@@ -554,14 +559,14 @@ func (m Model) buildDialog() (string, []dialogHit, dialogRect) {
 			if m.dlg.needCode {
 				addWrappedPrefix(m.glyphs.warn+" ", "Paste the code first.", m.theme.warn)
 			}
-			hintLine = renderHint(m.glyphs.keyEnter, "submit", "ctrl+o", "open", "ctrl+l", "link", "esc", "cancel")
+			hintLine = renderHint(m.glyphs.keyEnter, "submit", "ctrl+o", "open", "ctrl+l", "copy link", "esc", "cancel")
 		case signInSubmitting:
 			lines = append(lines, m.theme.text.Render(spin+" Signing in..."))
 			hintLine = renderHint("esc", "cancel")
 		case signInBrowser:
 			lines = append(lines, m.theme.text.Render(spin+" Finish sign-in in your browser..."))
 			showURL()
-			hintLine = renderHint("o", "open", "l", "link", "esc", "cancel")
+			hintLine = renderHint("o", "open", "l", "copy link", "esc", "cancel")
 		default:
 			lines = append(lines, m.theme.text.Render(spin+" Starting sign-in..."))
 			hintLine = renderHint("esc", "cancel")
