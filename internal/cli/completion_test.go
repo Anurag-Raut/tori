@@ -67,13 +67,13 @@ func completeValues(t *testing.T, env *provider.Env, words ...string) []string {
 func TestCompleteCommandTree(t *testing.T) {
 	env := forbidNetEnv(t)
 
-	top := []string{"list", "status", "usage", "switch", "completion", "help", "version", "c", "claude", "x", "codex", "g", "antigravity"}
+	top := []string{"list", "status", "usage", "switch", "completion", "help", "version", "c", "claude", "x", "codex", "g", "antigravity", "agy"}
 	plain := []string{"list", "status", "add", "switch", "remove", "alias", "help"}
 	signIn := append(slices.Clone(plain), "install", "login", "logout", "cleanup", "target")
 	list := []string{"--no-usage", "--refresh", "--json"}
 	targets := []string{"--agy", "--t3", "--t3=", "--target"}
 	targetsYes := append(slices.Clone(targets), "--yes")
-	tools := []string{"c", "x", "g", "claude", "codex", "antigravity", "all"}
+	tools := []string{"c", "x", "g", "claude", "codex", "antigravity", "agy", "all"}
 	yes := []string{"--yes"}
 
 	for _, tc := range []struct {
@@ -99,7 +99,7 @@ func TestCompleteCommandTree(t *testing.T) {
 		{[]string{"help", ""}, nil},
 
 		{[]string{"usage", ""}, []string{"on", "off"}},
-		{[]string{"usage", "--"}, nil},
+		{[]string{"usage", "--"}, yes},
 		{[]string{"usage", "on", ""}, tools},
 		{[]string{"usage", "--yes", "off", "c"}, []string{"c", "claude", "codex"}},
 		{[]string{"usage", "on", "--"}, yes},
@@ -423,6 +423,7 @@ func TestShellIntegration(t *testing.T) {
 		const driver = `source "$1"; mode=$2; COMP_LINE=$3; COMP_POINT=${#3}; shift 3
 COMP_WORDS=("$@"); COMP_CWORD=$(($# - 1))
 complete -p tori >/dev/null || exit 1
+[[ $mode == opts ]] && compopt() { printf 'compopt %s\n' "$*"; }
 _tori_complete tori "${COMP_WORDS[COMP_CWORD]}"
 for reply in "${COMPREPLY[@]}"; do
     if [[ $mode == words ]]; then eval "set -- $reply"; printf '%s|%s\n' "$#" "$1"
@@ -458,6 +459,9 @@ done`
 			{"target list keeps its comma", "raw", "tori g switch --target box,pa", []string{"tori", "g", "switch", "--target", "box,pa"}, []string{"box,paseo-ssh"}},
 			{"target list after =", "raw", "tori g switch --target=box,pa", []string{"tori", "g", "switch", "--target", "=", "box,pa"}, []string{"box,paseo-ssh"}},
 			{"T3 target split at :", "raw", "tori g switch --target t3:w", []string{"tori", "g", "switch", "--target", "t3", ":", "w"}, []string{"work"}},
+			{"files after --file", "opts", "tori g target add x --file lo", []string{"tori", "g", "target", "add", "x", "--file", "lo"}, []string{"compopt -o default"}},
+			{"folders after --dir=", "opts", "tori g target add x --dir=lo", []string{"tori", "g", "target", "add", "x", "--dir", "=", "lo"}, []string{"compopt -o dirnames"}},
+			{"no paths elsewhere", "opts", "tori g target add x --label lo", []string{"tori", "g", "target", "add", "x", "--label", "lo"}, nil},
 			{"--t3=<instance>", "raw", "tori g switch --t3=w", []string{"tori", "g", "switch", "--t3", "=", "w"}, []string{"work"}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -519,7 +523,40 @@ done`
 
 	t.Run("zsh", func(t *testing.T) {
 		need(t, "zsh")
-		shellRun(t, "zsh", "-f", "-n", script(t, "zsh"))
+		path := script(t, "zsh")
+		shellRun(t, "zsh", "-f", "-n", path)
+		// Functions shadow the completion builtins and print what they get.
+		const driver = `compdef() { :; }
+compadd() {
+    local -a skip; zparseopts -D -E l=skip S:=skip M:=skip d:=skip a=skip
+    local name; for name in "$@"; do print -rl -- "${(@P)name}"; done
+}
+compset() { [[ $1 == -P ]] && PREFIX=${PREFIX#${~2}}; }
+_files() { print -r -- "_files $* [$PREFIX]"; }
+source "$1"; shift
+words=("$@"); CURRENT=$#; PREFIX=${words[CURRENT]}
+_tori`
+		for _, tc := range []struct {
+			words []string
+			want  []string
+		}{
+			{[]string{"tori", "codex", "sw", ""}, []string{"1", "Work", "work@codex.example", "2", "My Side Gig", "me@home.example"}},
+			{[]string{"tori", "codex", "sw", `My\ S`}, []string{"My Side Gig"}},
+			{[]string{"tori", "g", "switch", "--t"}, []string{"--t3", "--target", "--t3="}},
+			{[]string{"tori", "g", "switch", "--target", "box", "z"}, []string{"zed@agy.example"}},
+			{[]string{"tori", "g", "switch", "--target", "box,pa"}, []string{"box,paseo-ssh"}},
+			{[]string{"tori", "g", "target", "add", "x", "--file", "lo"}, []string{"_files  [lo]"}},
+			{[]string{"tori", "g", "target", "add", "x", "--dir=lo"}, []string{"_files -/ [lo]"}},
+			{[]string{"tori", "status", ""}, nil},
+		} {
+			var got []string
+			if out := strings.TrimSuffix(shellRun(t, "zsh", append([]string{"-f", "-c", driver, "zsh", path}, tc.words...)...), "\n"); out != "" {
+				got = strings.Split(out, "\n")
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("%q: got %q, want %q", tc.words, got, tc.want)
+			}
+		}
 	})
 }
 
@@ -577,6 +614,14 @@ func TestCompleteTargets(t *testing.T) {
 		{[]string{"g", "switch", "--target", "-"}, nil},
 		{[]string{"g", "switch", "--t3="}, []string{"--t3=antigravity", "--t3=work"}},
 		{[]string{"g", "switch", "--t3=w"}, []string{"--t3=work"}},
+
+		// Targets already picked are not offered again.
+		{[]string{"g", "switch", "--agy", "--target", ""}, names},
+		{[]string{"g", "switch", "--target", "box", "--target", ""}, []string{"t3", "t3:antigravity", "t3:work", "paseo-ssh"}},
+		{[]string{"g", "switch", "--target=paseo-ssh", "--target", "box,"}, prefixed("box,", "t3", "t3:antigravity", "t3:work")},
+		{[]string{"g", "switch", "--t3", "--target", ""}, []string{"box", "paseo-ssh"}},
+		{[]string{"g", "switch", "--t3=work", "--target", ""}, []string{"t3", "t3:antigravity", "box", "paseo-ssh"}},
+		{[]string{"g", "switch", "--target", "t3:work", "--t3="}, []string{"--t3=antigravity"}},
 
 		// The value of --target is not the account.
 		{[]string{"g", "switch", "--target", "box", ""}, agy},

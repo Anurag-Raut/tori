@@ -27,7 +27,7 @@ const usageText = `usage: tori [command] [args]
   tori usage                  show usage meters per tool (Antigravity starts off)
   tori usage on|off <c|x|g|all> [--yes]   toggle meters (on shows a disclaimer)
   tori switch                 rotate Claude Code and Codex to their next account
-  tori c|x|g <sub>            Claude Code / Codex / Antigravity (e.g. tori g switch work)
+  tori c|x|g <sub>            Claude Code / Codex / Antigravity, also agy (e.g. tori g switch work)
   tori completion bash|zsh|fish   print a shell completion script
   tori help | --version
 

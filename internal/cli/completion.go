@@ -204,6 +204,7 @@ func completions(env *provider.Env, words []string) []candidate {
 			if pending == "--target" && strings.HasPrefix(w, "-") {
 				return nil
 			}
+			used = append(used, pending+"="+w)
 			pending = ""
 			continue
 		}
@@ -214,21 +215,24 @@ func completions(env *provider.Env, words []string) []candidate {
 		if expectsCommand(pos) {
 			return nil // the parser would take the flag for the command
 		}
-		used = append(used, w)
 		if takesValue(pos, w) {
 			pending = w
+		} else {
+			used = append(used, w)
 		}
 	}
+	// Targets already picked on the line are not offered again.
+	_, chosen, _ := parseTargetFlags(used)
 
 	if pending != "" {
-		return valueCompletions(env, pos, pending, "", cur)
+		return valueCompletions(env, pos, chosen, pending, "", cur)
 	}
 	if flag, value, ok := strings.Cut(cur, "="); ok {
 		if takesValue(pos, flag) {
-			return valueCompletions(env, pos, flag, flag+"=", value)
+			return valueCompletions(env, pos, chosen, flag, flag+"=", value)
 		}
 		if flag == "--t3" && takesTargets(pos) {
-			return matching(t3Flags(env, pos[0]), cur)
+			return matching(notChosen(t3Flags(env, pos[0]), chosen, "--t3="), cur)
 		}
 	}
 
@@ -314,17 +318,15 @@ func takesTargets(pos []string) bool {
 
 // valueCompletions completes the value of flag. value is what has been typed of
 // it and prefix is what precedes it in the same word.
-func valueCompletions(env *provider.Env, pos []string, flag, prefix, value string) []candidate {
+func valueCompletions(env *provider.Env, pos, chosen []string, flag, prefix, value string) []candidate {
 	switch flag {
 	case "--target":
 		// A comma-separated list: complete the last name.
 		done := value[:strings.LastIndex(value, ",")+1]
-		used := strings.Split(strings.ToLower(done), ",")
+		chosen = append(chosen, targetIDs(done)...)
 		var out []candidate
-		for _, c := range targetNames(env, pos[0]) {
-			if !slices.Contains(used, strings.ToLower(c.value)) {
-				out = append(out, candidate{prefix + done + c.value, c.desc})
-			}
+		for _, c := range notChosen(targetNames(env, pos[0]), chosen, "") {
+			out = append(out, candidate{prefix + done + c.value, c.desc})
 		}
 		return matching(out, prefix+value)
 	case "--file", "--bin":
@@ -359,6 +361,24 @@ func targetNames(env *provider.Env, tool string) []candidate {
 			out = append(out, candidate{"t3", "all T3 Code instances"})
 		}
 		out = append(out, candidate{strings.TrimPrefix(t.ID, provider.CustomTargetID("")), t.Label})
+	}
+	return out
+}
+
+// notChosen drops the targets in chosen (target IDs). A candidate's value is
+// trim followed by a --target name.
+func notChosen(all []candidate, chosen []string, trim string) []candidate {
+	var out []candidate
+	for _, c := range all {
+		ids := targetIDs(strings.TrimPrefix(c.value, trim))
+		if trim == "--t3=" {
+			ids = []string{"t3:" + strings.TrimPrefix(c.value, trim)}
+		}
+		id := ids[0]
+		if slices.Contains(chosen, id) || strings.HasPrefix(id, "t3:") && slices.Contains(chosen, provider.TargetT3All) {
+			continue
+		}
+		out = append(out, c)
 	}
 	return out
 }
@@ -409,6 +429,9 @@ func topCompletions() (args, flags []candidate) {
 	}
 	for _, p := range provider.All() {
 		args = append(args, candidate{p.Short(), p.Title()}, candidate{p.Key(), p.Title()})
+		if slices.Contains(p.Names(), "agy") {
+			args = append(args, candidate{"agy", p.Title()})
+		}
 	}
 	return args, topFlags
 }
@@ -419,7 +442,7 @@ func commandCompletions(cmd string, pos []string) (args, flags []candidate) {
 	switch cmd {
 	case "usage":
 		if len(pos) == 0 {
-			return []candidate{{"on", "turn usage meters on"}, {"off", "turn usage meters off"}}, nil
+			return []candidate{{"on", "turn usage meters on"}, {"off", "turn usage meters off"}}, []candidate{yesFlag}
 		}
 		if pos[0] != "on" && pos[0] != "off" || len(pos) > 2 {
 			return nil, nil
@@ -430,6 +453,9 @@ func commandCompletions(cmd string, pos []string) (args, flags []candidate) {
 			}
 			for _, p := range provider.All() {
 				args = append(args, candidate{p.Key(), p.Title()})
+			}
+			if p := provider.Find("agy"); p != nil {
+				args = append(args, candidate{"agy", p.Title()})
 			}
 			args = append(args, candidate{"all", "every tool"})
 		}
