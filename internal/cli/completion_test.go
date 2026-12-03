@@ -117,8 +117,12 @@ func TestCompleteCommandTree(t *testing.T) {
 		{[]string{"g", ""}, signIn},
 		{[]string{"antigravity", ""}, signIn},
 		{[]string{"gemini", "log"}, []string{"login", "logout"}},
-		{[]string{"agy", "--agy", ""}, signIn},
-		{[]string{"c", "--"}, nil},
+		{[]string{"agy", "--ascii", ""}, signIn},
+		// The parser takes a flag here for the command, so nothing follows it.
+		{[]string{"agy", "--agy", ""}, nil},
+		{[]string{"--help", "g", ""}, nil},
+		{[]string{"c", "--"}, []string{"--help"}},
+		{[]string{"list", "--json", "--"}, []string{"--no-usage", "--refresh"}},
 
 		{[]string{"c", "list", "--"}, list},
 		{[]string{"x", "ls", "--"}, list},
@@ -187,8 +191,9 @@ func TestCompleteAccounts(t *testing.T) {
 		{[]string{"codex", "switch", "WO"}, []string{"Work", "work@codex.example"}},
 		{[]string{"codex", "switch", "my s"}, []string{"My Side Gig"}},
 		{[]string{"codex", "switch", "off"}, nil},
-		{[]string{"--ascii", "codex", "--yes", "switch", "wor"}, []string{"Work", "work@codex.example"}},
-		{[]string{"g", "--t3=x", "switch", ""}, agy},
+		{[]string{"--ascii", "codex", "--ascii", "switch", "--yes", "wor"}, []string{"Work", "work@codex.example"}},
+		{[]string{"codex", "--yes", "switch", "wor"}, nil},
+		{[]string{"g", "--t3=x", "switch", ""}, nil},
 		{[]string{"g", "switch", "--t3=x", "--agy", ""}, agy},
 		{[]string{"codex", "switch", "Work", ""}, nil},
 		{[]string{"codex", "remove", "1", ""}, nil},
@@ -366,6 +371,13 @@ func TestShellIntegration(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, "logins", "token file"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	spaced := filepath.Join(home, "spaced", "a dir")
+	if err := os.MkdirAll(filepath.Join(spaced, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(spaced, "my token"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	shellRun := func(t *testing.T, shell string, args ...string) string {
 		t.Helper()
@@ -481,6 +493,14 @@ done`
 			{"tori g target add x --file=logins/t", []string{"--file=logins/token file"}},
 			{"tori g target add x --dir logins/", []string{"logins/inner/"}},
 			{"tori g target add x --dir=logins/", []string{"--dir=logins/inner/"}},
+			{`tori g target add x --file spaced/a\ dir/m`, []string{"spaced/a dir/my token"}},
+			{`tori g target add x --file=spaced/a\ dir/m`, []string{"--file=spaced/a dir/my token"}},
+			{`tori g target add x --file "spaced/a dir/m`, []string{"spaced/a dir/my token"}},
+			{`tori g target add x --file="spaced/a dir/m`, []string{"--file=spaced/a dir/my token"}},
+			{`tori g target add x "--file=spaced/a dir/m`, []string{"--file=spaced/a dir/my token"}},
+			{`tori g target add x --dir 'spaced/a dir/`, []string{"spaced/a dir/sub/"}},
+			{"tori g target add x --file ~/spaced/a", []string{"~/spaced/a dir/"}},
+			{"tori g target add x --file=$HOME/logins/t", []string{"--file=$HOME/logins/token file"}},
 		} {
 			out := shellRun(t, "fish", "--no-config", "-c",
 				"tori completion fish | source; complete -C $argv[1]", tc.line)
@@ -568,7 +588,13 @@ func TestCompleteTargets(t *testing.T) {
 
 		{[]string{"g", "target", ""}, []string{"list", "add", "remove", "detect", "help"}},
 		{[]string{"g", "targets", "de"}, []string{"detect"}},
-		{[]string{"g", "target", "--"}, nil},
+		{[]string{"g", "target", "--"}, []string{"--help"}},
+		{[]string{"g", "target", "--json", ""}, nil},
+		{[]string{"g", "switch", "--agy", "--"}, []string{"--t3", "--t3=", "--target", "--yes"}},
+		{[]string{"g", "switch", "--target", "box", "--"}, []string{"--agy", "--t3", "--t3=", "--target", "--yes"}},
+		{[]string{"g", "switch", "--target", "--ascii", "box", ""}, agy},
+		// A value that looks like an option doesn't count as that option.
+		{[]string{"g", "target", "add", "x", "--label", "--dir", "--"}, []string{"--file", "--dir", "--keyring", "--app-data-dir", "--bin", "--process"}},
 		{[]string{"g", "target", "list", "--"}, []string{"--json"}},
 		{[]string{"g", "target", "ls", "--"}, []string{"--json"}},
 		{[]string{"g", "target", "detect", "--"}, []string{"--json"}},

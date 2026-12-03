@@ -217,9 +217,11 @@ function __tori_complete
             printf '%s\n' $out
             return
     end
-    # In --file=path only the path is completed.
-    set -l flag (string match -r -- '^--[^=]+=' "$plain")
-    set -l path (string replace -- "$flag" '' "$plain")
+    # The path helpers read their argument as fish code, so they get the word as
+    # typed: escapes, quotes, ~ and $VAR included. In --file=path only the path
+    # is completed.
+    set -l flag (string match -r -- '--[^=]+=' "$plain")
+    set -l path (string replace -r -- '^(["\']?)--[^=]+=' '$1' "$cur")
     for line in ($complete_path "$path")
         printf '%s\n' "$flag$line"
     end

@@ -55,6 +55,7 @@ type commandSpec struct {
 
 var (
 	yesFlag   = candidate{"--yes", "skip the confirmation"}
+	helpFlag  = candidate{"--help", "show help"}
 	unsetFlag = candidate{"--unset", "clear the alias"}
 
 	listFlags = []candidate{
@@ -72,7 +73,7 @@ var (
 
 	topFlags = []candidate{
 		{"--ascii", "use plain ASCII glyphs"},
-		{"--help", "show help"},
+		helpFlag,
 		{"--version", "print the version"},
 	}
 	topCommands = []commandSpec{
@@ -191,8 +192,12 @@ func completions(env *provider.Env, words []string) []candidate {
 	// Flags may appear anywhere, so only the other words fix the position. A
 	// flag's value belongs to the flag.
 	var pos []string
-	pending := "" // the flag still waiting for its value
+	var used []string // the flags on the line
+	pending := ""     // the flag still waiting for its value
 	for _, w := range words[:len(words)-1] {
+		if w == "--ascii" { // the parser drops it before anything else
+			continue
+		}
 		if pending != "" {
 			flag := pending
 			pending = ""
@@ -203,7 +208,13 @@ func completions(env *provider.Env, words []string) []candidate {
 		}
 		if !strings.HasPrefix(w, "-") {
 			pos = append(pos, w)
-		} else if takesValue(pos, w) {
+			continue
+		}
+		if expectsCommand(pos) {
+			return nil // the parser would take the flag for the command
+		}
+		used = append(used, w)
+		if takesValue(pos, w) {
 			pending = w
 		}
 	}
@@ -230,8 +241,9 @@ func completions(env *provider.Env, words []string) []candidate {
 		args, flags = commandCompletions(canonicalCommand(pos[0]), pos[1:])
 	}
 	if strings.HasPrefix(cur, "-") {
+		flags = unused(flags, used)
 		if isTargetAdd(pos) {
-			flags = unusedAddFlags(flags, words[:len(words)-1])
+			flags = unusedAddFlags(flags, used)
 		}
 		return matching(flags, cur)
 	}
@@ -246,6 +258,32 @@ func targeted(pos []string) (provider.TargetedProvider, bool) {
 	}
 	p, ok := provider.Find(pos[0]).(provider.TargetedProvider)
 	return p, ok
+}
+
+// expectsCommand reports whether the parser reads the word after pos as a
+// command, so that no other flag may stand there.
+func expectsCommand(pos []string) bool {
+	switch len(pos) {
+	case 0:
+		return true
+	case 1:
+		return provider.Find(pos[0]) != nil
+	case 2:
+		_, ok := targeted(pos)
+		return ok && canonicalCommand(pos[1]) == "target"
+	}
+	return false
+}
+
+// unused drops the flags already on the line, except those that can repeat.
+func unused(flags []candidate, used []string) []candidate {
+	var out []candidate
+	for _, c := range flags {
+		if c.value == "--target" || strings.HasSuffix(c.value, "=") || !slices.Contains(used, c.value) {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 func isTargetAdd(pos []string) bool {
@@ -335,21 +373,21 @@ func t3Flags(env *provider.Env, tool string) []candidate {
 	return out
 }
 
-// unusedAddFlags drops the `target add` options already on the line, and the
-// other locations once one is chosen.
-func unusedAddFlags(flags []candidate, words []string) []candidate {
-	used := map[string]bool{}
-	for _, w := range words {
+// unusedAddFlags drops the `target add` options already given as --flag=value,
+// and the other locations once one is chosen.
+func unusedAddFlags(flags []candidate, used []string) []candidate {
+	given := map[string]bool{}
+	for _, w := range used {
 		name, _, _ := strings.Cut(w, "=")
-		used[name] = true
+		given[name] = true
 	}
-	location := slices.ContainsFunc(targetLocationFlags, func(f string) bool { return used[f] })
+	location := slices.ContainsFunc(targetLocationFlags, func(f string) bool { return given[f] })
 	var out []candidate
 	for _, c := range flags {
 		switch {
-		case used[c.value]:
+		case given[c.value]:
 		case location && slices.Contains(targetLocationFlags, c.value):
-		case c.value == "--app-data-dir" && (used["--file"] || used["--keyring"]):
+		case c.value == "--app-data-dir" && (given["--file"] || given["--keyring"]):
 		default:
 			out = append(out, c)
 		}
@@ -425,7 +463,7 @@ func providerCompletions(env *provider.Env, p provider.Provider, pos []string) (
 				args = append(args, candidate{c.name, c.desc})
 			}
 		}
-		return args, nil
+		return args, []candidate{helpFlag}
 	}
 	name, after := canonicalCommand(pos[0]), len(pos)-1
 	for _, c := range providerCommands {
@@ -457,7 +495,7 @@ func targetCompletions(env *provider.Env, pos []string) (args, flags []candidate
 		for _, c := range targetSubcommands {
 			args = append(args, candidate{c.name, c.desc})
 		}
-		return args, nil
+		return args, []candidate{helpFlag}
 	}
 	name := canonicalCommand(pos[0])
 	switch name {
