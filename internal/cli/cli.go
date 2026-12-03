@@ -27,12 +27,13 @@ const usageText = `usage: tori [command] [args]
   tori usage                  show usage meters per tool (Antigravity starts off)
   tori usage on|off <c|x|g|all> [--yes]   toggle meters (on shows a disclaimer)
   tori switch                 rotate Claude Code and Codex to their next account
-  tori c|x|g <sub>            Claude Code / Codex / Antigravity (e.g. tori g switch work)
+  tori c|x|g <sub>            Claude Code / Codex / Antigravity, also agy (e.g. tori g switch work)
+  tori completion bash|zsh|fish   print a shell completion script
   tori help | --version
 
 Per tool: list, status, add [alias], switch <ref>, remove <ref> [--yes], alias <ref> <name|--unset>
 Antigravity: install, login [name], logout, cleanup — see tori g help
-  Targets: --agy, --t3, --t3=<instance> (default: last choice, else all installed)`
+  Targets: --agy, --t3, --t3=<instance>, --target <name> (default: last choice, else all installed)`
 
 // IO configures streams and TTY state for CLI execution.
 type IO struct {
@@ -80,6 +81,10 @@ const updateWait = 300 * time.Millisecond
 // ioCfg.Update is set it prints a one-line update notice to stderr afterwards
 // (the picker shows it as a banner instead).
 func Run(env *provider.Env, args []string, version string, ioCfg IO, runTUI func(*provider.Env) int) int {
+	// Shell completion comes first: it must not migrate, write or print notices.
+	if code, handled := runCompletion(env, args, ioCfg); handled {
+		return code
+	}
 	u := ioCfg.Update
 	if u == nil || hasFlag(args, "--json") || (len(args) > 0 && strings.HasPrefix(args[0], "__")) {
 		return run(env, args, version, ioCfg, runTUI)
@@ -441,7 +446,10 @@ func runProvider(env *provider.Env, p provider.Provider, argv []string, ioCfg IO
 
 	if tp, ok := p.(provider.TargetedProvider); ok {
 		var ids []string
-		rest, ids = parseTargetFlags(rest)
+		var err error
+		if rest, ids, err = parseTargetFlags(rest); err != nil && sub != "help" && sub != "-h" && sub != "--help" {
+			return err
+		}
 		if len(ids) > 0 {
 			cloned := *env
 			cloned.Targets = ids

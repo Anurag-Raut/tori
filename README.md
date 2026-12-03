@@ -66,6 +66,14 @@ cd tori
 go build -o tori .
 ```
 
+### Shell completion
+
+```bash
+eval "$(tori completion bash)"                            # in ~/.bashrc
+source <(tori completion zsh)                             # in ~/.zshrc, after compinit
+tori completion fish > ~/.config/fish/completions/tori.fish
+```
+
 ## Quick start
 
 Run `tori` and press `a` for the guided add flow. The picker is the main interface; every tool can also be managed from the CLI. For Claude Code and Codex, save each account once and Tori handles switching from there:

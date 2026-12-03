@@ -17,15 +17,25 @@ const openURLCommand = "__open-url"
 
 // parseTargetFlags removes --agy, --t3, --t3=<instance> and --target <name>
 // (repeatable, or comma-separated) and returns the target IDs they name.
-func parseTargetFlags(args []string) (rest, ids []string) {
+// --target without a name is an error: it must not fall back to other targets.
+func parseTargetFlags(args []string) (rest, ids []string, err error) {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
-		case a == "--target" && i+1 < len(args):
-			i++
-			ids = append(ids, targetIDs(args[i])...)
-		case strings.HasPrefix(a, "--target="):
-			ids = append(ids, targetIDs(strings.TrimPrefix(a, "--target="))...)
+		case a == "--target" || strings.HasPrefix(a, "--target="):
+			value, joined := strings.CutPrefix(a, "--target=")
+			if !joined {
+				value = ""
+				if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+					i++
+					value = args[i]
+				}
+			}
+			named := targetIDs(value)
+			if len(named) == 0 {
+				return nil, nil, provider.Fail("--target needs a name (see `tori g target list`).")
+			}
+			ids = append(ids, named...)
 		case a == "--agy":
 			ids = append(ids, provider.TargetAgy)
 		case a == "--t3":
@@ -40,7 +50,7 @@ func parseTargetFlags(args []string) (rest, ids []string) {
 			rest = append(rest, a)
 		}
 	}
-	return
+	return rest, ids, nil
 }
 
 // targetIDs maps a --target value to target IDs: agy, t3 (every T3 Code
