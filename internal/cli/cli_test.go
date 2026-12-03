@@ -373,14 +373,14 @@ func TestAntigravitySignInCommands(t *testing.T) {
 }
 
 func TestParseTargetFlags(t *testing.T) {
-	rest, ids := parseTargetFlags([]string{"work", "--t3", "--agy", "--t3=Main", "--t3=", "-y"})
+	rest, ids, _ := parseTargetFlags([]string{"work", "--t3", "--agy", "--t3=Main", "--t3=", "-y"})
 	if strings.Join(rest, ",") != "work,-y" {
 		t.Fatalf("rest = %v", rest)
 	}
 	if want := "t3:*,agy,t3:Main,t3:*"; strings.Join(ids, ",") != want {
 		t.Fatalf("ids = %v, want %s", ids, want)
 	}
-	if _, ids := parseTargetFlags([]string{"work"}); len(ids) != 0 {
+	if _, ids, _ := parseTargetFlags([]string{"work"}); len(ids) != 0 {
 		t.Fatalf("ids = %v", ids)
 	}
 }
@@ -483,7 +483,7 @@ func TestStartupSealsPlainSavedLogins(t *testing.T) {
 }
 
 func TestParseTargetFlagsTarget(t *testing.T) {
-	rest, ids := parseTargetFlags([]string{"work", "--target", "agy,Paseo", "--target=t3", "--target=t3:Main", "--target", "custom:box"})
+	rest, ids, _ := parseTargetFlags([]string{"work", "--target", "agy,Paseo", "--target=t3", "--target=t3:Main", "--target", "custom:box"})
 	if strings.Join(rest, ",") != "work" {
 		t.Fatalf("rest = %v", rest)
 	}
@@ -523,5 +523,27 @@ func TestTargetCommand(t *testing.T) {
 	}
 	if rc, _, _ := runCmd(env, "", false, "g", "target", "rm", "box"); rc == 0 {
 		t.Fatal("second rm should fail")
+	}
+}
+
+// --target without a name must fail, not fall back to the default targets or be
+// read as an account.
+func TestTargetFlagNeedsName(t *testing.T) {
+	for _, args := range [][]string{
+		{"work", "--target"},
+		{"--target", "--yes", "work"},
+		{"work", "--target="},
+		{"work", "--target", ""},
+		{"work", "--target=,"},
+	} {
+		if _, ids, err := parseTargetFlags(args); err == nil {
+			t.Errorf("parseTargetFlags(%q) = %q, want an error", args, ids)
+		}
+	}
+
+	env, _ := setupCLIEnv(t, nil)
+	rc, _, errOut := runCmd(env, "", false, "g", "switch", "--target")
+	if rc != 1 || !strings.Contains(errOut, "--target needs a name") {
+		t.Errorf("rc=%d stderr=%q", rc, errOut)
 	}
 }

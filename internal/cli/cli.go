@@ -33,7 +33,7 @@ const usageText = `usage: tori [command] [args]
 
 Per tool: list, status, add [alias], switch <ref>, remove <ref> [--yes], alias <ref> <name|--unset>
 Antigravity: install, login [name], logout, cleanup — see tori g help
-  Targets: --agy, --t3, --t3=<instance> (default: last choice, else all installed)`
+  Targets: --agy, --t3, --t3=<instance>, --target <name> (default: last choice, else all installed)`
 
 // IO configures streams and TTY state for CLI execution.
 type IO struct {
@@ -446,7 +446,10 @@ func runProvider(env *provider.Env, p provider.Provider, argv []string, ioCfg IO
 
 	if tp, ok := p.(provider.TargetedProvider); ok {
 		var ids []string
-		rest, ids = parseTargetFlags(rest)
+		var err error
+		if rest, ids, err = parseTargetFlags(rest); err != nil {
+			return err
+		}
 		if len(ids) > 0 {
 			cloned := *env
 			cloned.Targets = ids

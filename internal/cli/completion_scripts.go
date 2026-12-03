@@ -71,7 +71,7 @@ _tori_escape() {
 
 _tori_complete() {
     local line=${COMP_LINE:0:COMP_POINT} words w gap rest i n=0 REPLY
-    local _tori_quote _tori_quote_at _tori_break strip value
+    local _tori_quote _tori_quote_at _tori_break strip value paths=
     words=()
     COMPREPLY=()
 
@@ -108,6 +108,10 @@ _tori_complete() {
     fi
 
     while IFS= read -r value; do
+        case $value in
+            $'\tfiles') paths=default ;;
+            $'\tdirs') paths=dirnames ;;
+        esac
         value=${value%%$'\t'*}
         value=${value:${#strip}}
         [[ -n $value ]] || continue
@@ -115,9 +119,13 @@ _tori_complete() {
             _tori_escape "$value" "$_tori_quote"
         else
             printf -v REPLY '%q' "$value"
+            REPLY=${REPLY//\\,/,} # keep --target lists readable
         fi
         COMPREPLY[${#COMPREPLY[@]}]=$REPLY
     done < <(command tori __complete "${words[@]:1}" 2>/dev/null)
+
+    # Let readline complete paths. Bash 3.2 has no compopt; see below.
+    [[ -n $paths ]] && compopt -o "$paths" 2>/dev/null
 
     if ((${#COMPREPLY[@]} == 1)) && [[ ${words[n-1]} == --* && ${COMPREPLY[0]} == *= ]]; then
         compopt -o nospace 2>/dev/null # bash 4 and later
@@ -125,7 +133,12 @@ _tori_complete() {
     return 0
 }
 
-complete -F _tori_complete tori
+if type compopt >/dev/null 2>&1; then
+    complete -F _tori_complete tori
+else
+    # Bash 3.2 can only fall back to file names whenever Tori offers nothing.
+    complete -o default -F _tori_complete tori
+fi
 `
 
 // zshCompletion works both sourced and autoloaded from $fpath as _tori.
@@ -139,6 +152,17 @@ _tori() {
 
     args=("${(@Q)words[2,CURRENT-1]}" "${(Q)PREFIX}")
     lines=("${(@f)$(command tori __complete "${args[@]}" 2>/dev/null)}")
+
+    if [[ ${lines[1]} == $'\t'(files|dirs) ]]; then
+        # In --file=path only the path is completed.
+        [[ $PREFIX == --*=* ]] && compset -P "${PREFIX%%=*}="
+        if [[ ${lines[1]} == $'\tdirs' ]]; then
+            _files -/
+        else
+            _files
+        fi
+        return
+    fi
 
     for line in "${lines[@]}"; do
         value=${line%%$'\t'*}
@@ -182,7 +206,23 @@ function __tori_complete
     set -l cur (commandline -ct)
     # Drop the quoting of the word being typed, closing a quote left open.
     set -l plain (string unescape -- "$cur"; or string unescape -- "$cur\""; or string unescape -- "$cur'")
-    command tori __complete $words[2..-1] "$plain" 2>/dev/null
+    set -l out (command tori __complete $words[2..-1] "$plain" 2>/dev/null)
+    set -l complete_path
+    switch "$out[1]"
+        case \tfiles
+            set complete_path __fish_complete_path
+        case \tdirs
+            set complete_path __fish_complete_directories
+        case '*'
+            printf '%s\n' $out
+            return
+    end
+    # In --file=path only the path is completed.
+    set -l flag (string match -r -- '^--[^=]+=' "$plain")
+    set -l path (string replace -- "$flag" '' "$plain")
+    for line in ($complete_path "$path")
+        printf '%s\n' "$flag$line"
+    end
 end
 
 complete -c tori -f -k -a '(__tori_complete)'

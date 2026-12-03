@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Anurag-Raut/tori/internal/config"
 	"github.com/Anurag-Raut/tori/internal/provider"
 	"github.com/Anurag-Raut/tori/internal/store"
 )
@@ -68,9 +69,9 @@ func TestCompleteCommandTree(t *testing.T) {
 
 	top := []string{"list", "status", "usage", "switch", "completion", "help", "version", "c", "claude", "x", "codex", "g", "antigravity"}
 	plain := []string{"list", "status", "add", "switch", "remove", "alias", "help"}
-	signIn := append(slices.Clone(plain), "install", "login", "logout", "cleanup")
+	signIn := append(slices.Clone(plain), "install", "login", "logout", "cleanup", "target")
 	list := []string{"--no-usage", "--refresh", "--json"}
-	targets := []string{"--agy", "--t3", "--t3="}
+	targets := []string{"--agy", "--t3", "--t3=", "--target"}
 	targetsYes := append(slices.Clone(targets), "--yes")
 	tools := []string{"c", "x", "g", "claude", "codex", "antigravity", "all"}
 	yes := []string{"--yes"}
@@ -141,6 +142,8 @@ func TestCompleteCommandTree(t *testing.T) {
 		{[]string{"g", "login", "--"}, targetsYes},
 		{[]string{"g", "switch", "--"}, targetsYes},
 		{[]string{"g", "sw", "--t3"}, []string{"--t3", "--t3="}},
+		{[]string{"c", "target", ""}, nil},
+		{[]string{"c", "switch", "--target", ""}, nil},
 		{[]string{"g", "switch", "--t3=wo"}, nil},
 		{[]string{"g", "login", ""}, nil},
 		{[]string{"g", "add", ""}, nil},
@@ -356,6 +359,13 @@ func TestShellIntegration(t *testing.T) {
 	}
 	root, home := t.TempDir(), t.TempDir()
 	seedAccounts(t, root)
+	seedTargets(t, root, filepath.Join(home, ".t3"))
+	if err := os.MkdirAll(filepath.Join(home, "logins", "inner"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "logins", "token file"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	shellRun := func(t *testing.T, shell string, args ...string) string {
 		t.Helper()
@@ -367,6 +377,8 @@ func TestShellIntegration(t *testing.T) {
 			"HOME="+home,
 			"XDG_CONFIG_HOME="+filepath.Join(home, "config"),
 			"XDG_DATA_HOME="+filepath.Join(home, "data"),
+			"T3CODE_HOME="+filepath.Join(home, ".t3"),
+			"TORI_AGY_BIN="+filepath.Join(home, "no-agy"),
 		)
 		var stderr strings.Builder
 		cmd.Stderr = &stderr
@@ -425,11 +437,16 @@ done`
 			{"inside double quotes", "raw", `tori g sw "O`, []string{"tori", "g", "sw", `"O`}, []string{`O'Brien \$x&y`}},
 			{"inside single quotes", "raw", `tori g sw 'O`, []string{"tori", "g", "sw", `'O`}, []string{`O'\''Brien $x&y`}},
 			{"after --t3=work", "words", "tori g switch --t3=work ", []string{"tori", "g", "switch", "--t3", "=", "work", ""}, words(slices.Clone(agy)...)},
-			{"at --t3=", "raw", "tori g switch --t3=", []string{"tori", "g", "switch", "--t3", "="}, nil},
-			{"flags", "raw", "tori g switch --t", []string{"tori", "g", "switch", "--t"}, []string{"--t3", "--t3="}},
+			{"at --t3=", "raw", "tori g switch --t3=", []string{"tori", "g", "switch", "--t3", "="}, []string{"antigravity", "work"}},
+			{"flags", "raw", "tori g switch --t", []string{"tori", "g", "switch", "--t"}, []string{"--t3", "--t3=", "--target"}},
 			{"email split at @", "raw", "tori codex sw me@h", []string{"tori", "codex", "sw", "me", "@", "h"}, []string{"@home.example"}},
 			{"cursor inside the line", "raw", "tori comp", []string{"tori", "comp"}, []string{"completion"}},
 			{"nothing to offer", "raw", "tori status ", []string{"tori", "status", ""}, nil},
+			{"account after --target", "words", "tori g switch --target box ", []string{"tori", "g", "switch", "--target", "box", ""}, words(slices.Clone(agy)...)},
+			{"target list keeps its comma", "raw", "tori g switch --target box,pa", []string{"tori", "g", "switch", "--target", "box,pa"}, []string{"box,paseo-ssh"}},
+			{"target list after =", "raw", "tori g switch --target=box,pa", []string{"tori", "g", "switch", "--target", "=", "box,pa"}, []string{"box,paseo-ssh"}},
+			{"T3 target split at :", "raw", "tori g switch --target t3:w", []string{"tori", "g", "switch", "--target", "t3", ":", "w"}, []string{"work"}},
+			{"--t3=<instance>", "raw", "tori g switch --t3=w", []string{"tori", "g", "switch", "--t3", "=", "w"}, []string{"work"}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				args := append([]string{"--norc", "--noprofile", "-c", driver, "bash", path, tc.mode, tc.line}, tc.compWords...)
@@ -456,9 +473,17 @@ done`
 			{"tori g switch --t3=work ", []string{"1", "O'Brien $x&y", "zed@agy.example"}},
 			{"tori co", []string{"completion", "codex"}},
 			{"tori status ", nil},
+			{"tori g switch --target box ", []string{"1", "O'Brien $x&y", "zed@agy.example"}},
+			{"tori g switch --target box,pa", []string{"box,paseo-ssh"}},
+			{"tori g switch --target=pa", []string{"--target=paseo-ssh"}},
+			{"tori g switch --t3=w", []string{"--t3=work"}},
+			{"tori g target add x --file logins/", []string{"logins/inner/", "logins/token file"}},
+			{"tori g target add x --file=logins/t", []string{"--file=logins/token file"}},
+			{"tori g target add x --dir logins/", []string{"logins/inner/"}},
+			{"tori g target add x --dir=logins/", []string{"--dir=logins/inner/"}},
 		} {
 			out := shellRun(t, "fish", "--no-config", "-c",
-				"source (tori completion fish | psub); complete -C $argv[1]", tc.line)
+				"tori completion fish | source; complete -C $argv[1]", tc.line)
 			var got []string
 			for _, line := range strings.Split(strings.TrimSuffix(out, "\n"), "\n") {
 				if line != "" {
@@ -476,4 +501,159 @@ done`
 		need(t, "zsh")
 		shellRun(t, "zsh", "-f", "-n", script(t, "zsh"))
 	})
+}
+
+// seedTargets adds two custom targets and two T3 Code instances whose runtime
+// is a stand-in agy.
+func seedTargets(t *testing.T, root, t3Home string) {
+	t.Helper()
+	agy := filepath.Join(t3Home, "agy")
+	if err := store.WriteBytesAtomic(agy, []byte("#!/bin/sh\n"), 0o700, false); err != nil {
+		t.Fatal(err)
+	}
+	instance := map[string]any{"driver": "antigravity", "enabled": true, "config": map[string]any{"binaryPath": agy}}
+	settings := map[string]any{"providerInstances": map[string]any{"antigravity": instance, "work": instance}}
+	if err := store.WriteJSONAtomic(filepath.Join(t3Home, "userdata", "settings.json"), settings, 0o600, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.SetCustomTargets(root, []config.CustomTarget{
+		{Name: "box", Dir: filepath.Join(root, "box")},
+		{Name: "paseo-ssh", Keyring: "service/user", Label: "Paseo"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCompleteTargets(t *testing.T) {
+	env := forbidNetEnv(t)
+	env.Keyring = forbiddenKeyring{t}
+	seedAccounts(t, env.Root)
+	seedTargets(t, env.Root, filepath.Join(env.Home, ".t3"))
+
+	agy := []string{"1", "O'Brien $x&y", "zed@agy.example"}
+	names := []string{"t3", "t3:antigravity", "t3:work", "box", "paseo-ssh"}
+	prefixed := func(prefix string, values ...string) []string {
+		out := make([]string, len(values))
+		for i, v := range values {
+			out[i] = prefix + v
+		}
+		return out
+	}
+	addFlags := []string{"--file", "--dir", "--keyring", "--app-data-dir", "--label", "--bin", "--process"}
+	files, dirs := []string{"\tfiles"}, []string{"\tdirs"}
+
+	for _, tc := range []struct {
+		words []string
+		want  []string
+	}{
+		{[]string{"g", "switch", "--target", ""}, names},
+		{[]string{"g", "login", "--target", "P"}, []string{"paseo-ssh"}},
+		{[]string{"g", "add", "--target", "t3"}, []string{"t3", "t3:antigravity", "t3:work"}},
+		{[]string{"g", "logout", "--target", "box,"}, prefixed("box,", "t3", "t3:antigravity", "t3:work", "paseo-ssh")},
+		{[]string{"g", "switch", "--target", "box,t3,pa"}, []string{"box,t3,paseo-ssh"}},
+		{[]string{"g", "switch", "--target="}, prefixed("--target=", names...)},
+		{[]string{"g", "switch", "--target=box,pa"}, []string{"--target=box,paseo-ssh"}},
+		{[]string{"g", "remove", "--target", ""}, names},
+		{[]string{"g", "switch", "--target", "-"}, []string{"--agy", "--t3", "--t3=", "--target", "--yes"}},
+		{[]string{"g", "switch", "--t3="}, []string{"--t3=antigravity", "--t3=work"}},
+		{[]string{"g", "switch", "--t3=w"}, []string{"--t3=work"}},
+
+		// The value of --target is not the account.
+		{[]string{"g", "switch", "--target", "box", ""}, agy},
+		{[]string{"g", "switch", "--target=box", ""}, agy},
+		{[]string{"g", "sw", "--target", "box", "--target", "agy", ""}, agy},
+		{[]string{"g", "remove", "--target", "box", ""}, agy},
+		{[]string{"g", "switch", "--target", "--yes", ""}, agy},
+		{[]string{"g", "switch", "work", "--target", "box", ""}, nil},
+
+		{[]string{"g", "target", ""}, []string{"list", "add", "remove", "detect", "help"}},
+		{[]string{"g", "targets", "de"}, []string{"detect"}},
+		{[]string{"g", "target", "--"}, nil},
+		{[]string{"g", "target", "list", "--"}, []string{"--json"}},
+		{[]string{"g", "target", "ls", "--"}, []string{"--json"}},
+		{[]string{"g", "target", "detect", "--"}, []string{"--json"}},
+		{[]string{"g", "target", "help", "--"}, nil},
+		{[]string{"g", "target", "remove", ""}, []string{"box", "paseo-ssh"}},
+		{[]string{"g", "targets", "rm", "P"}, []string{"paseo-ssh"}},
+		{[]string{"g", "target", "remove", "--"}, nil},
+		{[]string{"g", "target", "remove", "box", ""}, nil},
+
+		{[]string{"g", "target", "add", ""}, nil},
+		{[]string{"g", "target", "add", "--"}, addFlags},
+		{[]string{"g", "target", "add", "x", "--dir", "d", "--"}, []string{"--app-data-dir", "--label", "--bin", "--process"}},
+		{[]string{"g", "target", "add", "x", "--file=f", "--"}, []string{"--label", "--bin", "--process"}},
+		{[]string{"g", "target", "add", "--file", ""}, files},
+		{[]string{"g", "target", "add", "x", "--file", "/tm"}, files},
+		{[]string{"g", "target", "add", "x", "--file=/tm"}, files},
+		{[]string{"g", "target", "add", "x", "--bin", ""}, files},
+		{[]string{"g", "target", "add", "x", "--dir", ""}, dirs},
+		{[]string{"g", "target", "add", "x", "--dir="}, dirs},
+		{[]string{"g", "target", "add", "x", "--app-data-dir", ""}, []string{"antigravity-cli", "antigravity-acp"}},
+		{[]string{"g", "target", "add", "x", "--app-data-dir=antigravity-a"}, []string{"--app-data-dir=antigravity-acp"}},
+		{[]string{"g", "target", "add", "x", "--label", ""}, nil},
+		{[]string{"g", "target", "add", "x", "--keyring", "-"}, nil},
+		{[]string{"g", "target", "add", "x", "--process", ""}, nil},
+		// A value is not the target's name or a flag.
+		{[]string{"g", "target", "add", "--label", "--dir", "--dir", ""}, dirs},
+	} {
+		got := completeValues(t, env, tc.words...)
+		// A directive has an empty value; read its name instead.
+		if len(got) == 1 && got[0] == "" {
+			_, out, _ := runCmd(env, "", false, append([]string{"__complete"}, tc.words...)...)
+			got = []string{strings.TrimSuffix(out, "\n")}
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("__complete %q = %q, want %q", tc.words, got, tc.want)
+		}
+	}
+}
+
+// Every command and option the Antigravity help mentions must be completable.
+func TestHelpIsFullyCompleted(t *testing.T) {
+	env := forbidNetEnv(t)
+	offered := map[string]bool{}
+	collect := func(words ...string) {
+		for _, v := range completeValues(t, env, words...) {
+			offered[strings.TrimSuffix(v, "=")] = true
+		}
+	}
+	collect("-")
+	for _, cmd := range []string{"list", "usage on"} {
+		collect(append(strings.Fields(cmd), "-")...)
+	}
+	for _, p := range provider.All() {
+		collect(p.Short(), "")
+		for _, sub := range completeValues(t, env, p.Short(), "") {
+			collect(p.Short(), sub, "-")
+		}
+		collect(p.Short(), "alias", "1", "-")
+	}
+	collect("g", "target", "")
+	for _, sub := range completeValues(t, env, "g", "target", "") {
+		collect("g", "target", sub, "-")
+	}
+
+	help := usageText + targetUsage
+	for _, p := range provider.All() {
+		help += providerHelp(p)
+		if sp, ok := p.(provider.SignInProvider); ok {
+			help += signInHelp(sp)
+		}
+	}
+	// --gemini-dir is agy's own option.
+	for _, flag := range regexp.MustCompile(`--[a-z][a-z0-9-]*`).FindAllString(help, -1) {
+		if flag != "--gemini-dir" && !offered[flag] {
+			t.Errorf("%s is in the help but never completed", flag)
+		}
+	}
+	for _, m := range regexp.MustCompile(`(?m)^  (list|add|remove|detect)\b`).FindAllStringSubmatch(targetUsage, -1) {
+		if !offered[m[1]] {
+			t.Errorf("target %s is never completed", m[1])
+		}
+	}
+	for _, sub := range []string{"install", "login", "logout", "add", "switch", "list", "status", "remove", "alias", "cleanup", "target"} {
+		if !offered[sub] {
+			t.Errorf("%s is never completed", sub)
+		}
+	}
 }
