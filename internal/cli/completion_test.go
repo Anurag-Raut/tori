@@ -535,7 +535,7 @@ compset() { [[ $1 == -P ]] && PREFIX=${PREFIX#${~2}}; }
 _files() { print -r -- "_files $* [$PREFIX]"; }
 source "$1"; shift
 words=("$@"); CURRENT=$#; PREFIX=${words[CURRENT]}
-_tori`
+_tori || true # 1 means nothing to offer`
 		for _, tc := range []struct {
 			words []string
 			want  []string
