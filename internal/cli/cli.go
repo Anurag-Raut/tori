@@ -440,6 +440,10 @@ func runProvider(env *provider.Env, p provider.Provider, argv []string, ioCfg IO
 	}
 	sub, rest := argv[0], argv[1:]
 
+	if _, ok := p.(provider.TargetedProvider); ok && (sub == "target" || sub == "targets") {
+		return cmdTarget(env, p, rest, ioCfg)
+	}
+
 	if tp, ok := p.(provider.TargetedProvider); ok {
 		var ids []string
 		rest, ids = parseTargetFlags(rest)
@@ -646,8 +650,10 @@ func signInHelp(p provider.SignInProvider) string {
   remove <ref>         forget a saved account (--yes skips the question)
   alias <ref> <name>   set a short name (--unset clears)
   cleanup              delete tokens saved by older versions (asks first)
+  target               list, add or remove where logins live (tori %[1]s target help)
 
-Targets: --agy (CLI and App), --t3 (all T3 Code), --t3=<name>. Default: last choice.
+Targets: --agy (CLI and App), --t3 (all T3 Code), --t3=<name>, --target <name>
+(repeat, or a,b; also agy, t3 and your own targets). Default: last choice.
 e.g. tori %[1]s login work · tori %[1]s switch work --t3 · tori %[1]s cleanup
 
 %[3]s`, s, p.HelpTitle(), p.SetupText())

@@ -125,7 +125,7 @@ tori g add work           # same, and name the account "work"
 tori g login personal     # sign in with Google and save the login
 tori g switch work        # swap in the saved login; signs in only if none is saved
 tori g logout             # may cancel the login at Google, so the saved copy may stop working
-tori g login work --t3    # pick targets: --agy, --t3 (all T3 Code instances), --t3=<instance>
+tori g login work --t3    # pick targets: --agy, --t3 (all T3 Code instances), --t3=<instance>, --target <name>
 ```
 
 - **A sign-in happens only when no login is saved.** For `agy`, it prints a link; open it, choose the account, and paste the code back. Press `Ctrl+D` to cancel (`Ctrl+Z`, then `Enter`, on Windows). For T3 Code 0.1.11 and later it works the same way. For older T3 Code, Tori opens Google's page once and also prints the link; finish in the browser, or press `Ctrl+C` to cancel. Tori never signs out as part of `add` or `switch`, because signing out can revoke the login at Google.
@@ -133,6 +133,18 @@ tori g login work --t3    # pick targets: --agy, --t3 (all T3 Code instances), -
 - **Targets.** Each T3 Code Antigravity instance that uses Google sign-in is one target ("T3 Code", or "T3 Code: name" if there are several). Without a flag, Tori uses your last choice, or every installed target.
 - **No automatic rotation.** Name the account you want; `tori switch` and `b` in the picker skip Antigravity.
 - **The `*` marks the account that is live on `agy`**, else on T3 Code, found by comparing the live login with the saved ones. `tori g list` and `tori g status` show where each account is live now, for example `(agy, T3 Code)`.
+- **Your own targets.** Any other app that keeps an Antigravity login somewhere else can be added as a target, and then switches like the others. For example, agy over SSH (or a Paseo daemon started over SSH) uses a token file instead of the keyring, and an app that runs `agy acp --gemini-dir <folder>` has its own login:
+
+  ```bash
+  tori g target add paseo-ssh --file ~/.gemini/antigravity-cli/antigravity-oauth-token
+  tori g target add box --dir ~/box/.gemini --app-data-dir antigravity-acp --label "Box" --process box
+  tori g target add other --keyring <service>/<user>   # an OS keyring entry
+  tori g target detect                                 # finds running agy processes with their own folder
+  tori g target list                                   # every target and where its login lives
+  tori g switch work --target agy,box                  # pick targets by name
+  ```
+
+  `--bin <path>` picks the agy used for a first sign-in. `tori g target help` lists every option.
 - **Quota is opt-in** (`tori usage on g`), and Tori warns before turning it on: the meters call Google's internal quota API, which Google has said can get an account flagged. Off, Tori makes no quota calls. On, it reads the signed-in login to show quota. It never renews that login; if it has expired, open `agy`.
 
 #### Upgrading from 0.3.0 or earlier

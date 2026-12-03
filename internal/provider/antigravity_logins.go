@@ -150,6 +150,9 @@ func parseT3LoginAny(raw []byte, where string) (liveLogin, bool) {
 
 // readLive returns a target's current login.
 func (g *Antigravity) readLive(env *Env, t Target) (liveLogin, bool) {
+	if t.IsCustom() {
+		return g.readCustomLive(env, t)
+	}
 	if !t.IsT3() {
 		return g.readAgyLive(env)
 	}
@@ -167,6 +170,9 @@ func (g *Antigravity) readLive(env *Env, t Target) (liveLogin, bool) {
 // writeLive makes raw the target's login. prior is where the target's current
 // login was read from (zero when there is none).
 func (g *Antigravity) writeLive(env *Env, t Target, raw []byte, prior liveLogin) error {
+	if t.IsCustom() {
+		return g.writeCustomLive(env, t, raw)
+	}
 	if t.IsT3() {
 		p := t3TokenPath(env, t)
 		if p == "" {
@@ -215,6 +221,9 @@ func (g *Antigravity) writeLive(env *Env, t Target, raw []byte, prior liveLogin)
 
 // loginFile is the saved login's file name for a target, without extension.
 func loginFile(t Target) string {
+	if t.IsCustom() {
+		return customLoginFile(t)
+	}
 	if !t.IsT3() {
 		return "agy"
 	}

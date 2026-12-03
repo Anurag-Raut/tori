@@ -509,7 +509,7 @@ func (m Model) buildDialog() (string, []dialogHit, dialogRect) {
 	case dialogSignIn:
 		step := m.dlg.authStep
 		name := step.Target.Name
-		if !step.Target.IsT3() {
+		if step.Target.ID == provider.TargetAgy {
 			name = "Antigravity"
 		}
 		title := "Sign in " + m.glyphs.sep + " " + name

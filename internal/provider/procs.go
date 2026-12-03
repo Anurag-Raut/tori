@@ -24,6 +24,13 @@ func matchProgram(comm, program string) bool {
 	if c == "" {
 		return false
 	}
+	if name, ok := strings.CutPrefix(program, "name:"); ok {
+		// A program the user named: match the process name, which Linux cuts
+		// to 15 bytes, with or without .exe.
+		n := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(name)), ".exe")
+		base := strings.TrimSuffix(filepath.Base(c), ".exe")
+		return n != "" && (base == n || len(base) == 15 && strings.HasPrefix(n, base))
+	}
 	switch program {
 	case "t3":
 		return strings.Contains(c, "t3 code") || strings.Contains(c, "t3code") || strings.Contains(c, "t3-code")

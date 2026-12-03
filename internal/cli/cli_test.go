@@ -481,3 +481,47 @@ func TestStartupSealsPlainSavedLogins(t *testing.T) {
 		t.Fatalf("saved login is still plain text: %q", raw)
 	}
 }
+
+func TestParseTargetFlagsTarget(t *testing.T) {
+	rest, ids := parseTargetFlags([]string{"work", "--target", "agy,Paseo", "--target=t3", "--target=t3:Main", "--target", "custom:box"})
+	if strings.Join(rest, ",") != "work" {
+		t.Fatalf("rest = %v", rest)
+	}
+	if want := "agy,custom:paseo,t3:*,t3:Main,custom:box"; strings.Join(ids, ",") != want {
+		t.Fatalf("ids = %v, want %s", ids, want)
+	}
+}
+
+func TestTargetCommand(t *testing.T) {
+	env, _ := setupCLIEnv(t, nil)
+	tok := filepath.Join(t.TempDir(), "tok")
+	rc, out, errOut := runCmd(env, "", false, "g", "target", "add", "box", "--file", tok, "--label=My Box", "--process", "boxapp")
+	if rc != 0 || !strings.Contains(out, "Added target box: "+tok) {
+		t.Fatalf("add rc=%d out=%q err=%q", rc, out, errOut)
+	}
+	if rc, _, errOut := runCmd(env, "", false, "g", "target", "add", "x", "--file", "a", "--dir", "b"); rc == 0 || !strings.Contains(errOut, "exactly one") {
+		t.Fatalf("two locations rc=%d err=%q", rc, errOut)
+	}
+	if rc, _, errOut := runCmd(env, "", false, "g", "target", "add", "x", "--bogus", "1"); rc == 0 || !strings.Contains(errOut, "unknown option") {
+		t.Fatalf("bogus rc=%d err=%q", rc, errOut)
+	}
+	rc, out, _ = runCmd(env, "", false, "g", "target", "list")
+	if rc != 0 || !strings.Contains(out, "box") || !strings.Contains(out, "custom") || !strings.Contains(out, tok) {
+		t.Fatalf("list rc=%d out=%q", rc, out)
+	}
+	rc, out, _ = runCmd(env, "", false, "g", "targets", "list", "--json")
+	if rc != 0 || !strings.Contains(out, `"id": "custom:box"`) || !strings.Contains(out, `"name": "My Box"`) {
+		t.Fatalf("json rc=%d out=%q", rc, out)
+	}
+	rc, out, _ = runCmd(env, "", false, "g", "target", "help")
+	if rc != 0 || !strings.Contains(out, "--app-data-dir") {
+		t.Fatalf("help rc=%d out=%q", rc, out)
+	}
+	rc, out, _ = runCmd(env, "", false, "g", "target", "rm", "box")
+	if rc != 0 || !strings.Contains(out, "Removed target box") {
+		t.Fatalf("rm rc=%d out=%q", rc, out)
+	}
+	if rc, _, _ := runCmd(env, "", false, "g", "target", "rm", "box"); rc == 0 {
+		t.Fatal("second rm should fail")
+	}
+}
