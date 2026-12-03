@@ -55,6 +55,28 @@ type Config struct {
 	OptIn map[string]bool `json:"usageOptIn"`
 	// AntigravityTargets is the last choice of Antigravity targets to switch.
 	AntigravityTargets []string `json:"antigravityTargets,omitempty"`
+	// AntigravityCustom lists the Antigravity targets the user added.
+	AntigravityCustom []CustomTarget `json:"antigravityCustomTargets,omitempty"`
+}
+
+// CustomTarget is a place an Antigravity login lives that Tori doesn't find on
+// its own: a token file, an agy data folder, or an OS keyring entry. Exactly
+// one of File, Dir and Keyring is set.
+type CustomTarget struct {
+	Name  string `json:"name"`
+	Label string `json:"label,omitempty"`
+	// File is a login file in agy's format.
+	File string `json:"file,omitempty"`
+	// Dir is an agy data folder (what agy calls --gemini-dir); the login is
+	// <Dir>/<AppDataDir>/antigravity-oauth-token.
+	Dir        string `json:"dir,omitempty"`
+	AppDataDir string `json:"appDataDir,omitempty"`
+	// Keyring is an OS keyring entry, "service/user".
+	Keyring string `json:"keyring,omitempty"`
+	// Bin is the agy used to sign in to this target. Empty uses the agy Tori finds.
+	Bin string `json:"bin,omitempty"`
+	// Process names a running program to warn about after switching.
+	Process string `json:"process,omitempty"`
 }
 
 // HomeDir resolves the user's home directory.
@@ -176,5 +198,24 @@ func SetAntigravityTargets(root string, ids []string) error {
 		raw = make(map[string]any)
 	}
 	raw["antigravityTargets"] = ids
+	return store.WriteJSONAtomic(Path(root), raw, 0o600, false)
+}
+
+// CustomTargets returns the Antigravity targets the user added.
+func CustomTargets(root string) []CustomTarget {
+	return Load(root).AntigravityCustom
+}
+
+// SetCustomTargets saves the user's Antigravity targets in config.json.
+func SetCustomTargets(root string, targets []CustomTarget) error {
+	raw := store.ReadJSONMap(Path(root))
+	if raw == nil {
+		raw = make(map[string]any)
+	}
+	if len(targets) == 0 {
+		delete(raw, "antigravityCustomTargets")
+	} else {
+		raw["antigravityCustomTargets"] = targets
+	}
 	return store.WriteJSONAtomic(Path(root), raw, 0o600, false)
 }

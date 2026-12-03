@@ -175,7 +175,7 @@ func (m Model) handleAuthMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 // stepName names a target in sign-in progress.
 func stepName(t provider.Target) string {
-	if t.IsT3() {
+	if t.ID != provider.TargetAgy {
 		return t.Name
 	}
 	return "Antigravity (agy)"
