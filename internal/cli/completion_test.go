@@ -574,7 +574,7 @@ func TestCompleteTargets(t *testing.T) {
 		{[]string{"g", "switch", "--target="}, prefixed("--target=", names...)},
 		{[]string{"g", "switch", "--target=box,pa"}, []string{"--target=box,paseo-ssh"}},
 		{[]string{"g", "remove", "--target", ""}, names},
-		{[]string{"g", "switch", "--target", "-"}, []string{"--agy", "--t3", "--t3=", "--target", "--yes"}},
+		{[]string{"g", "switch", "--target", "-"}, nil},
 		{[]string{"g", "switch", "--t3="}, []string{"--t3=antigravity", "--t3=work"}},
 		{[]string{"g", "switch", "--t3=w"}, []string{"--t3=work"}},
 
@@ -583,7 +583,7 @@ func TestCompleteTargets(t *testing.T) {
 		{[]string{"g", "switch", "--target=box", ""}, agy},
 		{[]string{"g", "sw", "--target", "box", "--target", "agy", ""}, agy},
 		{[]string{"g", "remove", "--target", "box", ""}, agy},
-		{[]string{"g", "switch", "--target", "--yes", ""}, agy},
+		{[]string{"g", "switch", "--target", "--yes", ""}, nil},
 		{[]string{"g", "switch", "work", "--target", "box", ""}, nil},
 
 		{[]string{"g", "target", ""}, []string{"list", "add", "remove", "detect", "help"}},

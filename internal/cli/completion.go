@@ -199,12 +199,13 @@ func completions(env *provider.Env, words []string) []candidate {
 			continue
 		}
 		if pending != "" {
-			flag := pending
-			pending = ""
-			// Like the parser, --target doesn't take another flag as its value.
-			if flag != "--target" || !strings.HasPrefix(w, "-") {
-				continue
+			// The parser rejects a flag as --target's value, so nothing can
+			// complete such a line.
+			if pending == "--target" && strings.HasPrefix(w, "-") {
+				return nil
 			}
+			pending = ""
+			continue
 		}
 		if !strings.HasPrefix(w, "-") {
 			pos = append(pos, w)
@@ -219,7 +220,7 @@ func completions(env *provider.Env, words []string) []candidate {
 		}
 	}
 
-	if pending != "" && (pending != "--target" || !strings.HasPrefix(cur, "-")) {
+	if pending != "" {
 		return valueCompletions(env, pos, pending, "", cur)
 	}
 	if flag, value, ok := strings.Cut(cur, "="); ok {

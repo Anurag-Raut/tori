@@ -542,6 +542,9 @@ func TestTargetFlagNeedsName(t *testing.T) {
 	}
 
 	env, _ := setupCLIEnv(t, nil)
+	if rc, out, errOut := runCmd(env, "", false, "g", "help", "--target"); rc != 0 || !strings.Contains(out, "usage: tori g") {
+		t.Errorf("help: rc=%d stderr=%q", rc, errOut)
+	}
 	rc, _, errOut := runCmd(env, "", false, "g", "switch", "--target")
 	if rc != 1 || !strings.Contains(errOut, "--target needs a name") {
 		t.Errorf("rc=%d stderr=%q", rc, errOut)

@@ -447,7 +447,7 @@ func runProvider(env *provider.Env, p provider.Provider, argv []string, ioCfg IO
 	if tp, ok := p.(provider.TargetedProvider); ok {
 		var ids []string
 		var err error
-		if rest, ids, err = parseTargetFlags(rest); err != nil {
+		if rest, ids, err = parseTargetFlags(rest); err != nil && sub != "help" && sub != "-h" && sub != "--help" {
 			return err
 		}
 		if len(ids) > 0 {
