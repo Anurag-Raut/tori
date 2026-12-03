@@ -221,11 +221,12 @@ func TestCustomTargetSignsInWithItsBin(t *testing.T) {
 	assertUntouched(t, f, real, agyTok)
 
 	// A bin that doesn't exist fails before anything runs.
-	if _, err := g.AddCustomTarget(env, config.CustomTarget{Name: "box", Dir: dir, Bin: "/nope/agy"}); err != nil {
+	missing := filepath.Join(t.TempDir(), "nope", "agy")
+	if _, err := g.AddCustomTarget(env, config.CustomTarget{Name: "box", Dir: dir, Bin: missing}); err != nil {
 		t.Fatal(err)
 	}
 	env.Targets = []string{"custom:box"}
-	if _, err := g.Login(env, "other"); err == nil || !strings.Contains(err.Error(), "/nope/agy") {
+	if _, err := g.Login(env, "other"); err == nil || !strings.Contains(err.Error(), missing) {
 		t.Fatalf("missing bin err = %v", err)
 	}
 }
@@ -267,7 +268,7 @@ func TestDetectTargets(t *testing.T) {
 	}
 	got := g.DetectTargets(env)
 	want := []DetectedTarget{
-		{Dir: filepath.Clean("/data/app"), AppDataDir: "antigravity-acp", Program: "agy"},
+		{Dir: expandPath(env, "/data/app"), AppDataDir: "antigravity-acp", Program: "agy"},
 		{Dir: known, Program: "antigravity", Known: "known"},
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -277,13 +278,16 @@ func TestDetectTargets(t *testing.T) {
 
 func TestExpandPath(t *testing.T) {
 	env, envMap := newTestEnv(t, nil)
+	// Rooted paths without a drive gain the current drive on Windows.
+	abs := func(p string) string { a, _ := filepath.Abs(p); return a }
 	envMap["APPDATA"] = "/appdata"
 	for in, want := range map[string]string{
+		"rel/x":          abs("rel/x"),
 		"~/x":            filepath.Join(env.Home, "x"),
-		"$APPDATA/agy":   filepath.Clean("/appdata/agy"),
-		"${APPDATA}/agy": filepath.Clean("/appdata/agy"),
-		"%APPDATA%/agy":  filepath.Clean("/appdata/agy"),
-		"/plain/./path/": filepath.Clean("/plain/path"),
+		"$APPDATA/agy":   abs("/appdata/agy"),
+		"${APPDATA}/agy": abs("/appdata/agy"),
+		"%APPDATA%/agy":  abs("/appdata/agy"),
+		"/plain/./path/": abs("/plain/path"),
 	} {
 		if got := expandPath(env, in); got != want {
 			t.Errorf("expandPath(%q) = %q, want %q", in, got, want)
