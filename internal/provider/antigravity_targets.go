@@ -47,6 +47,7 @@ type Target struct {
 	// for targets that are ready.
 	Unavailable string
 	t3          t3Instance
+	custom      config.CustomTarget
 }
 
 // IsT3 reports whether the target is a T3 Code instance.
@@ -55,7 +56,8 @@ func (t Target) IsT3() bool { return strings.HasPrefix(t.ID, t3TargetPrefix) }
 func t3TargetID(id string) string { return t3TargetPrefix + id }
 
 // Targets lists the places Tori can switch Antigravity now: agy when installed,
-// and each T3 Code instance whose Google runtime is installed.
+// each T3 Code instance whose Google runtime is installed, and the targets the
+// user added with `tori g target add`.
 func (g *Antigravity) Targets(env *Env) []Target {
 	var out []Target
 	if g.agyInstalled(env) {
@@ -84,7 +86,7 @@ func (g *Antigravity) Targets(env *Env) []Target {
 			Note: "restart or start a new chat after", Short: name, t3: in,
 		})
 	}
-	return out
+	return append(out, customTargets(env)...)
 }
 
 // AllTargets lists Targets plus a disabled entry for agy and for T3 Code when
@@ -196,21 +198,17 @@ func (g *Antigravity) resolveTargets(env *Env, useRemembered, remember bool) ([]
 				if id == TargetAgy {
 					return nil, Fail("agy isn't installed. Run `tori g install` first.")
 				}
+				if strings.HasPrefix(id, customTargetPrefix) {
+					return nil, Failf("no target named '%s'. See `tori g target list`, or add it with `tori g target add`.", strings.TrimPrefix(id, customTargetPrefix))
+				}
 				return nil, Failf("no T3 Code Antigravity instance '%s'. Install Antigravity in T3 Code's settings first.", strings.TrimPrefix(id, t3TargetPrefix))
 			}
 			add(avail[i])
 		}
 	}
-	// Keep the order stable: agy first.
-	slices.SortStableFunc(out, func(a, b Target) int {
-		if (a.ID == TargetAgy) != (b.ID == TargetAgy) {
-			if a.ID == TargetAgy {
-				return -1
-			}
-			return 1
-		}
-		return strings.Compare(a.ID, b.ID)
-	})
+	// Keep the order of Targets: agy, T3 Code, then the user's targets.
+	order := func(t Target) int { return slices.IndexFunc(avail, func(a Target) bool { return a.ID == t.ID }) }
+	slices.SortStableFunc(out, func(a, b Target) int { return order(a) - order(b) })
 	if remember {
 		ids := make([]string, len(out))
 		for i, t := range out {

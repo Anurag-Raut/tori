@@ -48,7 +48,7 @@ func (g *Antigravity) capture(env *Env, accts *[]store.Slot, name string, forced
 	}
 	// A T3 Code login has no email; ask Google once, so both targets of one
 	// account share a slot.
-	if l.email == "" && t.IsT3() && (slot == nil || forced != nil) {
+	if l.email == "" && t.ID != TargetAgy && (slot == nil || forced != nil) {
 		email, err := g.t3Email(env, l.raw)
 		if err != nil {
 			if slot == nil || slot.Meta.Email == "" {
@@ -96,7 +96,7 @@ func (g *Antigravity) resaveLive(env *Env, accts *[]store.Slot, t Target) (liveL
 		return liveLogin{}, false
 	}
 	s := matchSlot(*accts, l)
-	if s == nil && t.IsT3() && l.fp != "" && !env.DisableNetwork {
+	if s == nil && t.ID != TargetAgy && l.fp != "" && !env.DisableNetwork {
 		if email, err := g.t3Email(env, l.raw); err == nil && email != "" {
 			l.email = email
 			s = matchSlot(*accts, l)
@@ -117,6 +117,17 @@ func (g *Antigravity) resaveLive(env *Env, accts *[]store.Slot, t Target) (liveL
 // signInTarget runs Google's sign-in for step.Target and returns the new login.
 func (g *Antigravity) signInTarget(env *Env, step AuthStep) (liveLogin, error) {
 	t := step.Target
+	if t.IsCustom() {
+		raw, err := g.signInCustom(env, step)
+		if err != nil {
+			return liveLogin{}, err
+		}
+		l, ok := parseT3LoginAny(raw, "")
+		if !ok {
+			return liveLogin{}, Fail("Google finished, but agy saved a login Tori can't read.")
+		}
+		return l, nil
+	}
 	if t.IsT3() {
 		raw, err := g.signInT3Fresh(env, step)
 		if err != nil {
@@ -141,7 +152,7 @@ func (g *Antigravity) signInTarget(env *Env, step AuthStep) (liveLogin, error) {
 
 // stepName names a target in sign-in progress lines.
 func stepName(t Target) string {
-	if t.IsT3() {
+	if t.ID != TargetAgy {
 		return t.Name
 	}
 	return agyStepName
@@ -160,6 +171,9 @@ func signInDone(env *Env, total int, t Target) {
 }
 
 func restartNote(t Target) string {
+	if t.IsCustom() {
+		return fmt.Sprintf("Restart the app that uses %s, or start a new chat.", t.Short)
+	}
 	if t.IsT3() {
 		return "Restart T3 Code or start a new chat."
 	}
@@ -167,6 +181,12 @@ func restartNote(t Target) string {
 }
 
 func (g *Antigravity) warnIfRunning(env *Env, t Target) {
+	if t.IsCustom() {
+		if p := strings.TrimSpace(t.custom.Process); p != "" && env.programRunning("name:"+p) {
+			env.warn(fmt.Sprintf("%s is running; restart it now so it doesn't keep using the old login.", p))
+		}
+		return
+	}
 	if t.IsT3() {
 		if env.programRunning("t3") {
 			env.warn("T3 Code is running; restart it now so it doesn't keep using the old login.")
@@ -208,7 +228,7 @@ func (g *Antigravity) Login(env *Env, name string) ([]string, error) {
 			var slot store.Slot
 			var lines []string
 			if slot, lines, err = g.capture(env, &accts, name, forced, t, l); err == nil {
-				if t.IsT3() {
+				if t.ID != TargetAgy {
 					err = g.writeLive(env, t, l.raw, prior)
 				}
 				if err == nil {
@@ -300,7 +320,11 @@ func (g *Antigravity) Logout(env *Env) ([]string, error) {
 	env.warn("Signing out may cancel this login at Google, so its saved copy may stop working.")
 	var done []Target
 	for _, t := range sel {
-		if t.IsT3() {
+		if t.IsCustom() {
+			if err := g.signOutCustom(env, t); err != nil {
+				return nil, err
+			}
+		} else if t.IsT3() {
 			if err := g.signOutT3(env, t); err != nil {
 				return nil, err
 			}
@@ -382,7 +406,7 @@ func (g *Antigravity) Activate(env *Env, slot store.Slot, accts []store.Slot, _ 
 			if len(lines) > 1 {
 				out = append(out, lines[1:]...)
 			}
-			if t.IsT3() {
+			if t.ID != TargetAgy {
 				if err := g.writeLive(env, t, l.raw, prior); err != nil {
 					return out, err
 				}
