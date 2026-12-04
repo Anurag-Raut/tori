@@ -466,14 +466,18 @@ func (g *Antigravity) savedAgyToken(env *Env, slot store.Slot) (agyToken, bool) 
 }
 
 // CanFetchUsage reports whether slot has a usable login to query quota with.
-// Inactive agy-only slots with expired access tokens keep their cached reading.
+// Inactive agy-only slots with expired access tokens keep their cached reading,
+// unless agy is signed in to them and can renew the login.
 func (g *Antigravity) CanFetchUsage(env *Env, slot store.Slot, active bool) bool {
 	if active {
 		return true
 	}
 	now := env.now()
-	if tok, ok := g.liveAgyForSlot(env, slot, false); ok && agyTokenFresh(tok, now) {
-		return true
+	if tok, ok := g.liveAgyForSlot(env, slot, false); ok {
+		// An expired login signed in to agy is renewed by `agy usage`.
+		if _, installed := g.binary(env); installed || agyTokenFresh(tok, now) {
+			return true
+		}
 	}
 	if tok, ok := g.savedAgyToken(env, slot); ok && agyTokenFresh(tok, now) {
 		return true
@@ -754,11 +758,13 @@ func (g *Antigravity) queryQuota(env *Env, tok agyToken) ([]Window, error) {
 }
 
 // Fetch reads quota for slot using its matching live or saved login (a fresh
-// agy access token, or a T3 Code refresh token exchanged in memory).
+// agy access token, or a T3 Code refresh token exchanged in memory). When the
+// account signed in to agy has only expired tokens, it asks agy itself with
+// `agy usage`, which renews agy's login.
 func (g *Antigravity) Fetch(env *Env, slot store.Slot, active bool, _ any) ([]Window, error) {
 	now := env.now()
 	var triedAccess string
-	var hadExpiredAgy bool
+	var hadExpiredAgy, liveExpired bool
 	var lastErr error
 
 	if tok, ok := g.liveAgyForSlot(env, slot, active); ok {
@@ -774,6 +780,7 @@ func (g *Antigravity) Fetch(env *Env, slot store.Slot, active bool, _ any) ([]Wi
 			triedAccess = tok.access
 		} else {
 			hadExpiredAgy = true
+			liveExpired = true
 		}
 	}
 
@@ -798,6 +805,10 @@ func (g *Antigravity) Fetch(env *Env, slot store.Slot, active bool, _ any) ([]Wi
 
 	for _, raw := range g.t3LoginsForSlot(env, slot) {
 		tok, err := g.t3ExchangeToken(env, raw)
+		if errors.Is(err, errT3LoginExpired) {
+			hadExpiredAgy = true
+			continue
+		}
 		if err != nil {
 			lastErr = err
 			continue
@@ -817,6 +828,18 @@ func (g *Antigravity) Fetch(env *Env, slot store.Slot, active bool, _ any) ([]Wi
 			return wins, nil
 		}
 		lastErr = err
+	}
+
+	if liveExpired {
+		wins, err := g.agyUsage(env, slot)
+		if err == nil {
+			return wins, nil
+		}
+		var ue *UsageError
+		if errors.As(err, &ue) {
+			return nil, err
+		}
+		// agy couldn't renew its login either: the hint below says to open it.
 	}
 
 	if lastErr != nil {
