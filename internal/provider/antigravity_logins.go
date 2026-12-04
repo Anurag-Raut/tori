@@ -312,7 +312,7 @@ func (g *Antigravity) t3ExchangeToken(env *Env, raw []byte) (agyToken, error) {
 		// Tori can't refresh agy's login, so only a fresh access token is used.
 		tok, ok := parseAgyToken(raw)
 		if !ok || !agyTokenFresh(tok, env.now()) {
-			return agyToken{}, errors.New("the T3 Code login's access token has expired")
+			return agyToken{}, errT3LoginExpired
 		}
 		return tok, nil
 	}

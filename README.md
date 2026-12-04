@@ -145,7 +145,7 @@ tori g login work --t3    # pick targets: --agy, --t3 (all T3 Code instances), -
   ```
 
   `--bin <path>` picks the agy used for a first sign-in. `tori g target help` lists every option.
-- **Quota is opt-in** (`tori usage on g`), and Tori warns before turning it on: the meters call Google's internal quota API, which Google has said can get an account flagged. Off, Tori makes no quota calls. On, it reads the signed-in login to show quota. It never renews that login; if it has expired, open `agy`.
+- **Quota is opt-in** (`tori usage on g`), and Tori warns before turning it on: the meters call Google's internal quota API, which Google has said can get an account flagged. Off, Tori makes no quota calls. On, it reads the signed-in login to show quota. Tori never renews a login itself: when the account signed in to `agy` has expired, it runs `agy usage` so `agy` renews it. Other expired accounts keep their last reading.
 
 #### Upgrading from 0.3.0 or earlier
 
