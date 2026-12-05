@@ -1300,3 +1300,52 @@ func TestLoadingBarShimmerMoves(t *testing.T) {
 		t.Fatalf("static loading bar should have no highlight: %q", plain)
 	}
 }
+
+// An old reading whose window has since reset shows that window as full, and
+// stays drawn as dimmed meters with its age in the last window's reset cells.
+func TestStaleWindowViews(t *testing.T) {
+	now := time.Date(2026, 12, 5, 13, 0, 0, 0, time.UTC)
+	fetched := float64(now.Add(-26 * time.Hour).Unix())
+	past := now.Add(-5 * time.Hour).Format(time.RFC3339)
+	future := now.Add(100 * time.Hour).Format(time.RFC3339)
+	u := &provider.UsageInfo{
+		FetchedAt: ptrFloat(fetched),
+		Windows: []provider.Window{
+			{Label: "5h", Pct: 12.7, ResetsAt: past},
+			{Label: "7d", Pct: 52.4, ResetsAt: future},
+		},
+	}
+	views := staleWindowViews(u, now, 2)
+	if len(views) != 2 {
+		t.Fatalf("got %d views", len(views))
+	}
+	if views[0].leftPct != 100 || views[0].hasReset {
+		t.Errorf("reset window: left %.1f hasReset %v, want 100 and false", views[0].leftPct, views[0].hasReset)
+	}
+	if got := views[1].leftPct; got < 47.5 || got > 47.7 {
+		t.Errorf("7d left = %.1f, want 47.6", got)
+	}
+	for i, v := range views {
+		if !v.stale || v.level != barStale {
+			t.Errorf("view %d not marked stale", i)
+		}
+	}
+	if views[0].note != "" || views[1].note != "26h ago" {
+		t.Errorf("notes = %q, %q; want \"\", \"26h ago\"", views[0].note, views[1].note)
+	}
+
+	th := newTheme(true)
+	line := renderNarrowWindowLine(views[1], 40, "", "", th.rowNormal, newGlyphs(true, true), true)
+	if !strings.Contains(line, "26h ago") || !strings.Contains(line, "48%") {
+		t.Errorf("narrow stale line = %q", line)
+	}
+}
+
+func TestFormatAgeDays(t *testing.T) {
+	if got := formatAge(47 * time.Hour); got != "47h ago" {
+		t.Errorf("47h = %q", got)
+	}
+	if got := formatAge(72 * time.Hour); got != "3d ago" {
+		t.Errorf("72h = %q", got)
+	}
+}

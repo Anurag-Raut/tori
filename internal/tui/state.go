@@ -39,8 +39,10 @@ type windowView struct {
 	resetDur  time.Duration // positive duration until reset
 	level     barLevel
 	noReading bool
-	loading   bool // placeholder while the first reading is fetched
-	frame     int  // animation frame for the loading shimmer
+	loading   bool   // placeholder while the first reading is fetched
+	frame     int    // animation frame for the loading shimmer
+	stale     bool   // an old reading, drawn dimmed
+	note      string // replaces the flag and reset cells, e.g. "26h ago"
 }
 
 // isAPIKey reports whether an account entry represents an API-key slot (no usage).
@@ -171,8 +173,12 @@ func buildWindowViews(u *provider.UsageInfo, now time.Time) []windowView {
 		epoch, hasEpoch := provider.ResetEpoch(w.ResetsAt)
 		if hasEpoch {
 			rem := time.Duration((epoch - float64(now.Unix())) * float64(time.Second))
-			if rem < 0 {
-				rem = 0
+			if rem <= 0 {
+				// The window has reset since this reading, so it is full again.
+				v.leftPct = 100
+				v.level = barOK
+				out = append(out, v)
+				continue
 			}
 			v.hasReset = true
 			v.resetDur = rem
@@ -183,6 +189,22 @@ func buildWindowViews(u *provider.UsageInfo, now time.Time) []windowView {
 		out = append(out, v)
 	}
 	return out
+}
+
+// staleWindowViews returns an old reading's windows, dimmed, with the reading's
+// age in place of the last shown window's reset time.
+func staleWindowViews(u *provider.UsageInfo, now time.Time, maxWindows int) []windowView {
+	views := buildWindowViews(u, now)
+	for i := range views {
+		views[i].stale = true
+		views[i].level = barStale
+	}
+	if last := min(len(views), maxWindows) - 1; last >= 0 {
+		if age, ok := usageAge(u, now); ok {
+			views[last].note = formatAge(age)
+		}
+	}
+	return views
 }
 
 // defaultNoReadingWindows returns the placeholder empty-track windows for "No reading yet".

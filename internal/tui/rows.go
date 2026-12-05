@@ -155,10 +155,7 @@ func renderWideWindowArea(
 		return rs.warn.Render(g.wait) + rs.dim.Render(fitCell(waitText, max(0, areaW-iconW), false))
 
 	case stateOutdated:
-		views := buildWindowViews(acct.Usage, now)
-		age, _ := usageAge(acct.Usage, now)
-		msg := formatSummaryLine(views, fmt.Sprintf("read %s", formatAge(age)), g)
-		return rs.dim.Render(fitCell(msg, areaW, false))
+		return renderWideWindowCells(staleWindowViews(acct.Usage, now, cols.maxWindows), cols, rs, g, noColor)
 
 	case stateOffline:
 		views := buildWindowViews(acct.Usage, now)
@@ -235,8 +232,24 @@ func renderSingleWideWindow(v windowView, barW int, rs rowStyles, g glyphs, noCo
 	case barBad:
 		pctStyle = rs.bad
 		flagCell = rs.bad.Render(fitCell(g.bad, 2, false))
+	case barStale:
+		pctStyle = rs.dim
 	}
 	pct := pctStyle.Render(fitCell(pctStr, 4, true))
+
+	if v.note != "" {
+		note := " " + v.note
+		if lipgloss.Width(note) > 2+6 {
+			note = v.note
+		}
+		return lipgloss.JoinHorizontal(lipgloss.Top,
+			label,
+			bar,
+			rs.space.Render(" "),
+			pct,
+			rs.dim.Render(fitCell(note, 2+6, false)),
+		)
+	}
 
 	resetStr := ""
 	if v.hasReset {
@@ -530,14 +543,9 @@ func renderNarrowExpanded(
 			rPad,
 		))
 	case stateOutdated:
-		views := buildWindowViews(acct.Usage, now)
-		age, _ := usageAge(acct.Usage, now)
-		for _, seg := range wrapPlain(formatSummaryLine(views, fmt.Sprintf("read %s", formatAge(age)), g), innerW) {
-			lines = append(lines, lipgloss.JoinHorizontal(lipgloss.Top,
-				indent,
-				rs.dim.Render(fitCell(seg, innerW, false)),
-				rPad,
-			))
+		views := staleWindowViews(acct.Usage, now, len(acct.Usage.Windows))
+		for _, v := range views {
+			lines = append(lines, renderNarrowWindowLine(v, innerW, indent, rPad, rs, g, noColor))
 		}
 	case stateOffline:
 		views := buildWindowViews(acct.Usage, now)
@@ -601,12 +609,19 @@ func renderNarrowWindowLine(v windowView, innerW int, indent, rPad string, rs ro
 		pctStyle = rs.bad
 		flagStr = g.bad
 		flagStyled = rs.bad.Render(g.bad)
+	case barStale:
+		pctStyle = rs.dim
 	}
 	pct := pctStyle.Render(fitCell(pctStr, 4, true))
 
 	used := labelW + barW + 1 + 4 + lipgloss.Width(flagStr)
 	resetPart := ""
-	if v.hasReset {
+	if v.note != "" {
+		if rem := innerW - used; rem > 0 {
+			resetPart = rs.dim.Render(fitCell("  "+v.note, rem, false))
+			used += rem
+		}
+	} else if v.hasReset {
 		resetText := " " + g.reset + formatReset(v.resetDur)
 		rem := innerW - used
 		if rem > 0 {

@@ -19,6 +19,7 @@ const (
 	barOK barLevel = iota
 	barWarn
 	barBad
+	barStale // an old reading: drawn dimmed so it doesn't pass for live
 )
 
 // barCellKind represents the visual content of one cell in a quota bar.
@@ -172,6 +173,8 @@ func renderBar(cells []barCellKind, level barLevel, rs rowStyles, g glyphs, noCo
 		fillStyle = rs.barWarn
 	case barBad:
 		fillStyle = rs.barBad
+	case barStale:
+		fillStyle = rs.dim
 	}
 	trackGlyph := g.barTrack
 	if noColor {
@@ -281,7 +284,8 @@ func formatResetFit(d time.Duration, g glyphs, maxW int) string {
 	return ansi.Truncate(s, maxW, "")
 }
 
-// formatAge formats a reading age as "12s ago", "4m ago", or "2h ago".
+// formatAge formats a reading age as "12s ago", "4m ago", "2h ago", or "3d ago".
+// It stays within 8 cells so it fits a window's flag and reset cells.
 func formatAge(d time.Duration) string {
 	sec := int(d / time.Second)
 	if sec < 0 {
@@ -293,7 +297,10 @@ func formatAge(d time.Duration) string {
 	if sec < 3600 {
 		return fmt.Sprintf("%dm ago", sec/60)
 	}
-	return fmt.Sprintf("%dh ago", sec/3600)
+	if sec < 48*3600 {
+		return fmt.Sprintf("%dh ago", sec/3600)
+	}
+	return fmt.Sprintf("%dd ago", sec/86400)
 }
 
 // formatWait formats a retry wait in seconds compactly without internal spaces.
