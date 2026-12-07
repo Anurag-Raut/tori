@@ -1,21 +1,14 @@
 package provider
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
-	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/Anurag-Raut/tori/internal/store"
 )
@@ -36,18 +29,6 @@ const (
 	agyAppTokenRel = ".gemini/jetski-standalone-oauth-token"
 	agyCLITokenRel = ".gemini/antigravity-cli/antigravity-oauth-token"
 )
-
-// googleUserinfoURL is where a login's email is looked up. Tests replace it.
-var googleUserinfoURL = agyUserinfoURL
-
-// tokenURIAllowed limits where a refresh token is sent. Tests replace it.
-var tokenURIAllowed = func(raw string) bool {
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.User != nil {
-		return false
-	}
-	return u.Host == "oauth2.googleapis.com" || u.Host == "accounts.google.com" || u.Host == "www.googleapis.com"
-}
 
 // liveLogin is a target's current login, as found on disk or in the keyring.
 type liveLogin struct {
@@ -186,6 +167,9 @@ func (g *Antigravity) writeLive(env *Env, t Target, raw []byte, prior liveLogin)
 		}
 		return store.WriteBytesAtomic(p, raw, 0o600, false)
 	}
+	// Wait for a running `agy usage`, which may be writing a renewed login.
+	agyRunMu.Lock()
+	defer agyRunMu.Unlock()
 	cli, app := g.agyCLIFile(env), g.agyAppFile(env)
 	where := prior.where
 	if where == "" {
@@ -302,140 +286,6 @@ func matchSlot(accts []store.Slot, l liveLogin) *store.Slot {
 	return nil
 }
 
-// t3ExchangeToken exchanges a T3 Code login's refresh token for a short-lived
-// access token in memory (never written to disk).
-func (g *Antigravity) t3ExchangeToken(env *Env, raw []byte) (agyToken, error) {
-	if env.DisableNetwork {
-		return agyToken{}, errors.New("network is off")
-	}
-	if t3LoginIsCLI(raw) {
-		// Tori can't refresh agy's login, so only a fresh access token is used.
-		tok, ok := parseAgyToken(raw)
-		if !ok || !agyTokenFresh(tok, env.now()) {
-			return agyToken{}, errT3LoginExpired
-		}
-		return tok, nil
-	}
-	var f struct {
-		ClientID     string `json:"client_id"`
-		ClientSecret string `json:"client_secret"`
-		RefreshToken string `json:"refresh_token"`
-		TokenURI     string `json:"token_uri"`
-		ProjectID    string `json:"project_id"`
-	}
-	if json.Unmarshal(raw, &f) != nil || f.RefreshToken == "" {
-		return agyToken{}, errors.New("the login has no refresh token")
-	}
-	if !tokenURIAllowed(f.TokenURI) {
-		return agyToken{}, errors.New("the login names an unexpected token address")
-	}
-	form := url.Values{
-		"grant_type":    {"refresh_token"},
-		"refresh_token": {f.RefreshToken},
-		"client_id":     {f.ClientID},
-		"client_secret": {f.ClientSecret},
-	}
-	req, err := http.NewRequest(http.MethodPost, f.TokenURI, strings.NewReader(form.Encode()))
-	if err != nil {
-		return agyToken{}, errors.New("bad token address")
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := env.client().Do(req)
-	if err != nil {
-		return agyToken{}, errors.New("Google's token service didn't answer")
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		_, _ = io.Copy(io.Discard, resp.Body)
-		return agyToken{}, &HTTPError{
-			StatusCode: resp.StatusCode,
-			RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), env.now()),
-		}
-	}
-	var tok struct {
-		AccessToken string `json:"access_token"`
-	}
-	if json.NewDecoder(resp.Body).Decode(&tok) != nil || tok.AccessToken == "" {
-		return agyToken{}, errors.New("Google's token service sent no access token")
-	}
-	return agyToken{
-		access:    tok.AccessToken,
-		projectID: f.ProjectID,
-	}, nil
-}
-
-// t3Email looks up the email of a T3 Code login. It exchanges the refresh token
-// for an access token that is used once and never stored.
-func (g *Antigravity) t3Email(env *Env, raw []byte) (string, error) {
-	if t3LoginIsCLI(raw) {
-		if l, ok := parseAgyLogin(raw, ""); ok && l.email != "" {
-			return l.email, nil
-		}
-	}
-	tok, err := g.t3ExchangeToken(env, raw)
-	if err != nil {
-		var he *HTTPError
-		if errors.As(err, &he) {
-			return "", fmt.Errorf("Google's token service said http %d", he.StatusCode)
-		}
-		return "", err
-	}
-	info, err := HTTPJSON(env, googleUserinfoURL, nil, map[string]string{"Authorization": "Bearer " + tok.access})
-	if err != nil {
-		return "", errors.New("Google's userinfo service didn't answer")
-	}
-	return strings.TrimSpace(getString(info, "email")), nil
-}
-
-// t3LoginsForSlot returns the raw T3 Code logins belonging to slot (saved
-// sealed copies and any matching live T3 login), deduplicated.
-func (g *Antigravity) t3LoginsForSlot(env *Env, slot store.Slot) [][]byte {
-	var out [][]byte
-	add := func(raw []byte) {
-		if len(raw) == 0 {
-			return
-		}
-		for _, prev := range out {
-			if bytes.Equal(prev, raw) {
-				return
-			}
-		}
-		out = append(out, raw)
-	}
-	for _, t := range g.Targets(env) {
-		if !t.IsT3() {
-			continue
-		}
-		if raw, has, err := g.savedLogin(env, slot, t); err == nil && has {
-			add(raw)
-		}
-	}
-	if entries, err := os.ReadDir(filepath.Join(slot.Dir, "logins")); err == nil {
-		for _, e := range entries {
-			if e.IsDir() {
-				continue
-			}
-			name := e.Name()
-			if !strings.HasPrefix(name, "t3-") || !strings.HasSuffix(name, ".enc") {
-				continue
-			}
-			stem := strings.TrimSuffix(name, ".enc")
-			if raw, err := env.readSlotSecret(slot, filepath.Join("logins", name), secretName("antigravity", stem)); err == nil {
-				add(raw)
-			}
-		}
-	}
-	for _, t := range g.Targets(env) {
-		if !t.IsT3() {
-			continue
-		}
-		if l, ok := g.readLive(env, t); ok && matchSlot([]store.Slot{slot}, l) != nil {
-			add(l.raw)
-		}
-	}
-	return out
-}
-
 // liveSlots maps each available target to the saved account that is live there.
 func (g *Antigravity) liveSlots(env *Env, accts []store.Slot) map[string]int {
 	out := map[string]int{}
@@ -466,54 +316,29 @@ func (g *Antigravity) Current(env *Env, accts []store.Slot) *int {
 	return nil
 }
 
-var (
-	unmatchedT3Mu sync.Mutex
-	unmatchedT3   = map[string]time.Time{}
-)
-
-// ReconcileLive detects when T3 Code's runtime rotated a live refresh token in
-// its login file, identifies its email once, and updates the matching slot's
-// saved login and fingerprint so active tracking stays accurate.
+// ReconcileLive keeps saved logins in step when an app renewed its login and
+// got a new refresh token: a live T3 Code or custom login that matches an
+// account by the email inside it replaces that account's saved copy. It runs
+// locally; a login without an email is left alone.
 func (g *Antigravity) ReconcileLive(env *Env, accts []store.Slot) []store.Slot {
-	if env.DisableNetwork || len(accts) == 0 {
+	if len(accts) == 0 {
 		return accts
 	}
 	out := slices.Clone(accts)
-	now := env.now()
 	for _, t := range g.Targets(env) {
-		if !t.IsT3() {
+		if t.ID == TargetAgy {
 			continue
 		}
 		l, ok := g.readLive(env, t)
-		if !ok || l.fp == "" || matchSlot(out, l) != nil {
+		if !ok || l.fp == "" || l.email == "" {
 			continue
 		}
-		cacheKey := env.Root + "\x00" + t.ID + "\x00" + l.fp
-		unmatchedT3Mu.Lock()
-		until, cached := unmatchedT3[cacheKey]
-		unmatchedT3Mu.Unlock()
-		if cached && now.Before(until) {
-			continue
-		}
-		email, err := g.t3Email(env, l.raw)
-		if err != nil || email == "" {
-			unmatchedT3Mu.Lock()
-			if len(unmatchedT3) > 64 {
-				clear(unmatchedT3)
-			}
-			unmatchedT3[cacheKey] = now.Add(2 * time.Minute)
-			unmatchedT3Mu.Unlock()
-			continue
-		}
-		l.email = email
 		s := matchSlot(out, l)
 		if s == nil {
-			unmatchedT3Mu.Lock()
-			if len(unmatchedT3) > 64 {
-				clear(unmatchedT3)
-			}
-			unmatchedT3[cacheKey] = now.Add(2 * time.Minute)
-			unmatchedT3Mu.Unlock()
+			continue
+		}
+		// Only replace a login this account already saved for this target.
+		if prev := s.Meta.Fingerprints[t.ID]; prev == "" || prev == l.fp {
 			continue
 		}
 		_ = g.saveLogin(env, s, t, l)

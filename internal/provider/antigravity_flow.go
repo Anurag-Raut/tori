@@ -46,24 +46,9 @@ func (g *Antigravity) capture(env *Env, accts *[]store.Slot, name string, forced
 	} else {
 		slot = matchSlot(*accts, l)
 	}
-	// A T3 Code login has no email; ask Google once, so both targets of one
-	// account share a slot.
-	if l.email == "" && t.ID != TargetAgy && (slot == nil || forced != nil) {
-		email, err := g.t3Email(env, l.raw)
-		if err != nil {
-			if slot == nil || slot.Meta.Email == "" {
-				notes = append(notes, fmt.Sprintf("Saved without an email (%v).", err))
-			} else {
-				notes = append(notes, fmt.Sprintf("Couldn't verify the account email (%v).", err))
-			}
-		} else if email != "" {
-			l.email = email
-			if forced == nil {
-				slot = matchSlot(*accts, l)
-			}
-		} else if slot == nil || slot.Meta.Email == "" {
-			notes = append(notes, "Saved without an email.")
-		}
+	// An old T3 Code login has no email inside; Tori doesn't ask Google.
+	if l.email == "" && (slot == nil || slot.Meta.Email == "") {
+		notes = append(notes, "Saved without an email.")
 	}
 	if slot != nil && forced != nil && slot.Meta.Email != "" && l.email != "" && !strings.EqualFold(slot.Meta.Email, l.email) {
 		return store.Slot{}, nil, Failf("Google signed in as %s, not %s. Nothing was saved to slot %d. Run `tori g add` to save it as its own account.",
@@ -96,12 +81,6 @@ func (g *Antigravity) resaveLive(env *Env, accts *[]store.Slot, t Target) (liveL
 		return liveLogin{}, false
 	}
 	s := matchSlot(*accts, l)
-	if s == nil && t.ID != TargetAgy && l.fp != "" && !env.DisableNetwork {
-		if email, err := g.t3Email(env, l.raw); err == nil && email != "" {
-			l.email = email
-			s = matchSlot(*accts, l)
-		}
-	}
 	if s == nil || l.fp == "" {
 		env.warn(fmt.Sprintf("The current %s login isn't saved; run `tori g add` first to keep it.", t.Short))
 		return l, true

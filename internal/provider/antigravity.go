@@ -21,10 +21,7 @@ import (
 )
 
 const (
-	agyDailyEndpoint = "https://daily-cloudcode-pa.googleapis.com"
-	agyProdEndpoint  = "https://cloudcode-pa.googleapis.com"
-	agyUserinfoURL   = "https://www.googleapis.com/oauth2/v2/userinfo"
-	agyTokenSkewSec  = 60.0
+	agyTokenSkewSec = 60.0
 
 	// agy keeps its login in this OS keyring entry, or in a token file when no
 	// keyring is available. Tori saves it and writes it back on switch.
@@ -417,13 +414,11 @@ func agyTokenFresh(tok agyToken, now time.Time) bool {
 	return tok.access != "" && (tok.expiry.IsZero() || float64(tok.expiry.Unix()-now.Unix()) > agyTokenSkewSec)
 }
 
-// agyToken is the part of agy's login that quota meters use. Quota never
-// renews agy's own login itself.
+// agyToken is the part of agy's login Tori looks at: whether its access token
+// has expired. Tori never sends it anywhere.
 type agyToken struct {
-	access     string
-	expiry     time.Time
-	projectID  string
-	authMethod string
+	access string
+	expiry time.Time
 }
 
 func parseAgyToken(raw []byte) (agyToken, bool) {
@@ -435,20 +430,18 @@ func parseAgyToken(raw []byte) (agyToken, bool) {
 	if tok == nil {
 		tok = doc
 	}
-	out := agyToken{
-		access:     getString(tok, "access_token"),
-		projectID:  getString(doc, "project_id"),
-		authMethod: getString(doc, "auth_method"),
-	}
+	out := agyToken{access: getString(tok, "access_token")}
 	if t, err := time.Parse(time.RFC3339Nano, getString(tok, "expiry")); err == nil {
 		out.expiry = t
 	}
 	return out, out.access != ""
 }
 
+// liveAgyForSlot returns agy's current login when it belongs to slot and is
+// the login `agy usage` itself reads.
 func (g *Antigravity) liveAgyForSlot(env *Env, slot store.Slot, active bool) (agyToken, bool) {
 	l, ok := g.readAgyLive(env)
-	if !ok {
+	if !ok || !g.agyReads(env, l) {
 		return agyToken{}, false
 	}
 	if matchSlot([]store.Slot{slot}, l) == nil && !(active && len(slot.Meta.Fingerprints) == 0) {
@@ -457,107 +450,30 @@ func (g *Antigravity) liveAgyForSlot(env *Env, slot store.Slot, active bool) (ag
 	return parseAgyToken([]byte(strings.TrimSpace(string(l.raw))))
 }
 
-func (g *Antigravity) savedAgyToken(env *Env, slot store.Slot) (agyToken, bool) {
-	raw, has, err := g.savedLogin(env, slot, Target{ID: TargetAgy})
-	if err != nil || !has {
-		return agyToken{}, false
+// agyReads reports whether `agy usage` reads login l: agy uses the keyring
+// unless it runs over SSH, else its own token file, never the App's file.
+func (g *Antigravity) agyReads(env *Env, l liveLogin) bool {
+	ssh := false
+	for _, kv := range env.procEnviron() {
+		if strings.HasPrefix(kv, "SSH_CONNECTION=") && len(kv) > len("SSH_CONNECTION=") {
+			ssh = true
+		}
 	}
-	return parseAgyToken([]byte(strings.TrimSpace(string(raw))))
+	if l.where == "keyring" {
+		return !ssh
+	}
+	return l.where == g.agyCLIFile(env)
 }
 
-// CanFetchUsage reports whether slot has a usable login to query quota with.
-// Inactive agy-only slots with expired access tokens keep their cached reading,
-// unless agy is signed in to them and can renew the login.
+// CanFetchUsage reports whether quota can be read for slot: only the account
+// signed in to agy can, through `agy usage`. Every other account keeps its
+// last reading.
 func (g *Antigravity) CanFetchUsage(env *Env, slot store.Slot, active bool) bool {
-	if active {
-		return true
+	if _, installed := g.binary(env); !installed {
+		return false
 	}
-	now := env.now()
-	if tok, ok := g.liveAgyForSlot(env, slot, false); ok {
-		// An expired login signed in to agy is renewed by `agy usage`.
-		if _, installed := g.binary(env); installed || agyTokenFresh(tok, now) {
-			return true
-		}
-	}
-	if tok, ok := g.savedAgyToken(env, slot); ok && agyTokenFresh(tok, now) {
-		return true
-	}
-	// Old T3 Code logins can be refreshed; agy-format ones only while fresh.
-	for _, raw := range g.t3LoginsForSlot(env, slot) {
-		if !t3LoginIsCLI(raw) {
-			return true
-		}
-		if tok, ok := parseAgyToken(raw); ok && agyTokenFresh(tok, now) {
-			return true
-		}
-	}
-	return false
-}
-
-func (g *Antigravity) userAgent(env *Env) string {
-	arch := env.GOARCH
-	if arch == "amd64" {
-		arch = "x64"
-	}
-	return fmt.Sprintf("antigravity/hub/2.24.0 (aidev_client; os_type=%s; arch=%s; cl=963137146)", env.GOOS, arch)
-}
-
-func (g *Antigravity) endpoints(tok agyToken) []string {
-	if strings.EqualFold(tok.authMethod, "oauth-business") || strings.EqualFold(tok.authMethod, "gcp") {
-		return []string{agyProdEndpoint, agyDailyEndpoint}
-	}
-	return []string{agyDailyEndpoint, agyProdEndpoint}
-}
-
-func (g *Antigravity) resolveProjectID(env *Env, tok agyToken) string {
-	if tok.projectID != "" {
-		return tok.projectID
-	}
-	for _, k := range []string{"TORI_AGY_PROJECT_ID", "ANTIGRAVITY_PROJECT_ID", "GEMINI_DEFAULT_PROJECT"} {
-		if v := strings.TrimSpace(env.getenv(k)); v != "" {
-			return v
-		}
-	}
-	if env.Home != "" {
-		p := filepath.Join(env.Home, ".gemini", "antigravity-cli", "cache", "default_project_id.txt")
-		if b, err := os.ReadFile(p); err == nil {
-			return strings.TrimSpace(string(b))
-		}
-	}
-	return ""
-}
-
-// checkAccount stops quota from one account being shown under another, which
-// happens after signing in directly in agy. It learns the slot's email once.
-func (g *Antigravity) checkAccount(env *Env, slot store.Slot, at string) error {
-	resp, err := HTTPJSON(env, googleUserinfoURL, nil, map[string]string{
-		"Authorization": "Bearer " + at,
-	})
-	if err != nil {
-		return err
-	}
-	email := strings.TrimSpace(getString(resp, "email"))
-	if email == "" {
-		return nil
-	}
-	other := &UsageError{Text: "another account is signed in"}
-	if slot.Meta.Email != "" {
-		if !strings.EqualFold(slot.Meta.Email, email) {
-			return other
-		}
-		return nil
-	}
-	accts, err := g.Slots(env)
-	if err != nil {
-		return err
-	}
-	for _, s := range accts {
-		if strings.EqualFold(s.Meta.Email, email) {
-			return other
-		}
-	}
-	slot.Meta.Email = email
-	return store.WriteJSONAtomic(filepath.Join(slot.Dir, "meta.json"), slot.Meta, 0o600, false)
+	_, ok := g.liveAgyForSlot(env, slot, false)
+	return ok
 }
 
 func agyQuotaEntry(quota map[string]any) (Window, bool) {
@@ -672,184 +588,9 @@ func (g *Antigravity) parseSummary(data map[string]any) []Window {
 	return agyAsWindows(pick("5h", "gemini-5h"), pick("weekly", "gemini-weekly"))
 }
 
-func (g *Antigravity) parseModels(data map[string]any) []Window {
-	models := getMap(data, "models")
-	if len(models) == 0 {
-		return nil
-	}
-	var five, seven *Window
-	for mid, rm := range models {
-		m, ok := rm.(map[string]any)
-		if !ok {
-			continue
-		}
-		if getString(m, "modelProvider") != "MODEL_PROVIDER_GOOGLE" && !strings.HasPrefix(mid, "gemini-") {
-			continue
-		}
-		for _, attr := range []string{"quotaInfo", "weeklyQuotaInfo"} {
-			q := getMap(m, attr)
-			if q == nil {
-				continue
-			}
-			entry, ok := agyQuotaEntry(q)
-			if !ok {
-				continue
-			}
-			if attr == "quotaInfo" {
-				if five == nil || entry.Pct > five.Pct {
-					w := entry
-					five = &w
-				}
-			} else {
-				if seven == nil || entry.Pct > seven.Pct {
-					w := entry
-					seven = &w
-				}
-			}
-		}
-	}
-	return agyAsWindows(five, seven)
-}
-
-func (g *Antigravity) queryQuota(env *Env, tok agyToken) ([]Window, error) {
-	reqBody := map[string]any{}
-	if project := g.resolveProjectID(env, tok); project != "" {
-		reqBody["project"] = project
-	}
-	body, err := json.Marshal(reqBody)
-	if err != nil {
-		return nil, err
-	}
-	headers := map[string]string{
-		"Authorization": "Bearer " + tok.access,
-		"User-Agent":    g.userAgent(env),
-		"Content-Type":  "application/json",
-	}
-
-	ops := []struct {
-		name   string
-		parser func(map[string]any) []Window
-	}{
-		{"retrieveUserQuotaSummary", g.parseSummary},
-		{"fetchAvailableModels", g.parseModels},
-	}
-
-	var lastErr error
-	for _, op := range ops {
-		for _, ep := range g.endpoints(tok) {
-			resp, err := HTTPJSON(env, fmt.Sprintf("%s/v1internal:%s", ep, op.name), body, headers)
-			if err != nil {
-				lastErr = err
-				var he *HTTPError
-				if errors.As(err, &he) && (he.StatusCode == 401 || he.StatusCode == 403) {
-					return nil, err
-				}
-				continue
-			}
-			if parsed := op.parser(resp); len(parsed) > 0 {
-				return parsed, nil
-			}
-		}
-	}
-	if lastErr != nil {
-		return nil, lastErr
-	}
-	return nil, errors.New("no quota data")
-}
-
-// Fetch reads quota for slot using its matching live or saved login (a fresh
-// agy access token, or a T3 Code refresh token exchanged in memory). When the
-// account signed in to agy has only expired tokens, it asks agy itself with
-// `agy usage`, which renews agy's login.
-func (g *Antigravity) Fetch(env *Env, slot store.Slot, active bool, _ any) ([]Window, error) {
-	now := env.now()
-	var triedAccess string
-	var hadExpiredAgy, liveExpired bool
-	var lastErr error
-
-	if tok, ok := g.liveAgyForSlot(env, slot, active); ok {
-		if agyTokenFresh(tok, now) {
-			if err := g.checkAccount(env, slot, tok.access); err != nil {
-				return nil, err
-			}
-			wins, err := g.queryQuota(env, tok)
-			if err == nil {
-				return wins, nil
-			}
-			lastErr = err
-			triedAccess = tok.access
-		} else {
-			hadExpiredAgy = true
-			liveExpired = true
-		}
-	}
-
-	if tok, ok := g.savedAgyToken(env, slot); ok {
-		if agyTokenFresh(tok, now) {
-			if tok.access != triedAccess {
-				if slot.Meta.Email == "" {
-					if err := g.checkAccount(env, slot, tok.access); err != nil {
-						return nil, err
-					}
-				}
-				wins, err := g.queryQuota(env, tok)
-				if err == nil {
-					return wins, nil
-				}
-				lastErr = err
-			}
-		} else {
-			hadExpiredAgy = true
-		}
-	}
-
-	for _, raw := range g.t3LoginsForSlot(env, slot) {
-		tok, err := g.t3ExchangeToken(env, raw)
-		if errors.Is(err, errT3LoginExpired) {
-			hadExpiredAgy = true
-			continue
-		}
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		if slot.Meta.Email == "" {
-			if err := g.checkAccount(env, slot, tok.access); err != nil {
-				var ue *UsageError
-				if errors.As(err, &ue) {
-					return nil, err
-				}
-				lastErr = err
-				continue
-			}
-		}
-		wins, err := g.queryQuota(env, tok)
-		if err == nil {
-			return wins, nil
-		}
-		lastErr = err
-	}
-
-	if liveExpired {
-		wins, err := g.agyUsage(env, slot)
-		if err == nil {
-			return wins, nil
-		}
-		var ue *UsageError
-		if errors.As(err, &ue) {
-			return nil, err
-		}
-		// agy couldn't renew its login either: the hint below says to open it.
-	}
-
-	if lastErr != nil {
-		return nil, lastErr
-	}
-	if hadExpiredAgy {
-		if active {
-			return nil, ErrPerm
-		}
-		return nil, &UsageError{Text: "not signed in"}
-	}
-	return nil, &UsageError{Text: "not signed in"}
+// Fetch reads quota for slot by running Google's own `agy usage --json`.
+// Tori never sends an Antigravity login anywhere itself, so only the account
+// signed in to agy can be read.
+func (g *Antigravity) Fetch(env *Env, slot store.Slot, _ bool, _ any) ([]Window, error) {
+	return g.agyUsage(env, slot)
 }

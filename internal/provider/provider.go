@@ -118,7 +118,7 @@ type Env struct {
 	Ctx context.Context
 	// Executable returns Tori's own path, for the link opener. Nil uses os.Executable.
 	Executable func() (string, error)
-	// ProcEnviron lists the environment given to T3 Code's runtime. Nil uses os.Environ.
+	// ProcEnviron lists the environment given to agy and T3 Code's runtime. Nil uses os.Environ.
 	ProcEnviron func() []string
 }
 
@@ -359,7 +359,7 @@ type slotUsageFilter interface {
 
 // liveReconciler is implemented by providers whose external runtime may rotate
 // live tokens (e.g. T3 Code rotating acp_token.json). It reconciles rotated
-// live tokens back to their matching saved slot when network is allowed.
+// live tokens back to their matching saved slot, locally.
 type liveReconciler interface {
 	ReconcileLive(env *Env, accts []store.Slot) []store.Slot
 }
@@ -722,6 +722,7 @@ func UsageForSlot(env *Env, p Provider, slot store.Slot, active bool, ctx any, n
 		return nil
 	}
 	now := float64(env.now().UnixNano()) / 1e9
+	ttl := config.UsageTTLFor(p.Key()).Seconds()
 	usagePath := filepath.Join(slot.Dir, "usage.json")
 	var cache UsageCache
 	_ = store.ReadJSON(usagePath, &cache)
@@ -741,7 +742,7 @@ func UsageForSlot(env *Env, p Provider, slot store.Slot, active bool, ctx any, n
 	var retryAfterSec int
 	throttled := false
 
-	fresh := cache.FetchedAt > 0 && (now-cache.FetchedAt) < config.UsageTTL.Seconds()
+	fresh := cache.FetchedAt > 0 && (now-cache.FetchedAt) < ttl
 	inBackoff := cache.CooldownUntil > now
 	recentManual := force && cache.FetchedAt > 0 && (now-cache.FetchedAt) < config.UsageMinRefresh.Seconds()
 
@@ -755,7 +756,7 @@ func UsageForSlot(env *Env, p Provider, slot store.Slot, active bool, ctx any, n
 		}
 		if cache.LastError != "" {
 			// Preserve quiet cached bars during short 429 grace period, just like fresh 429s.
-			if !(cache.LastError == "rate limited" && cache.FetchedAt > 0 && (now-cache.FetchedAt) < config.UsageTTL.Seconds()*2) {
+			if !(cache.LastError == "rate limited" && cache.FetchedAt > 0 && (now-cache.FetchedAt) < ttl*2) {
 				errText = cache.LastError
 			}
 		}
@@ -786,7 +787,7 @@ func UsageForSlot(env *Env, p Provider, slot store.Slot, active bool, ctx any, n
 				errText = rawErr
 			} else if errors.As(err, &he) {
 				rawErr = HTTPStatusText(he.StatusCode)
-				if he.StatusCode == 429 && cache.FetchedAt > 0 && (now-cache.FetchedAt) < config.UsageTTL.Seconds()*2 {
+				if he.StatusCode == 429 && cache.FetchedAt > 0 && (now-cache.FetchedAt) < ttl*2 {
 					errText = ""
 				} else {
 					errText = rawErr
@@ -876,10 +877,8 @@ func Entries(env *Env, p Provider, network, force bool) ([]AccountEntry, *int, e
 	if err != nil {
 		return nil, nil, err
 	}
-	if network && !env.DisableNetwork {
-		if r, ok := p.(liveReconciler); ok {
-			accts = r.ReconcileLive(env, accts)
-		}
+	if r, ok := p.(liveReconciler); ok {
+		accts = r.ReconcileLive(env, accts)
 	}
 	cur := p.Current(env, accts)
 	usage := UsageForAll(env, p, accts, cur, network, force)

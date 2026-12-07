@@ -2,13 +2,10 @@ package provider
 
 import (
 	"bytes"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/Anurag-Raut/tori/internal/store"
 )
@@ -180,74 +177,9 @@ func TestT3NewLoginMatchesSlotAndIsCurrent(t *testing.T) {
 	}
 }
 
-func TestT3ExchangeAndEmailNewFormat(t *testing.T) {
-	g := &Antigravity{}
-	env, _ := newTestEnv(t, nil)
-	var tokenHits, infoHits atomic.Int32
-	env.DisableNetwork = false
-	env.HTTPClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if req.URL.String() == agyUserinfoURL {
-			infoHits.Add(1)
-			if req.Header.Get("Authorization") != "Bearer AT-rt-fresh" {
-				t.Errorf("auth = %q", req.Header.Get("Authorization"))
-			}
-			return jsonResponse(200, map[string]any{"email": "found@example.com"}), nil
-		}
-		tokenHits.Add(1)
-		t.Errorf("unexpected request %s", req.URL)
-		return jsonResponse(500, nil), nil
-	})}
-	fresh := cliLoginJSON("rt-fresh", "", farFuture)
-	tok, err := g.t3ExchangeToken(env, fresh)
-	if err != nil || tok.access != "AT-rt-fresh" || tokenHits.Load() != 0 {
-		t.Fatalf("tok=%+v err=%v hits=%d", tok, err, tokenHits.Load())
-	}
-	if email, err := g.t3Email(env, fresh); err != nil || email != "found@example.com" || infoHits.Load() != 1 {
-		t.Fatalf("email=%q err=%v", email, err)
-	}
-	// The login's own email needs no network at all.
-	infoHits.Store(0)
-	if email, err := g.t3Email(env, cliLoginJSON("rt-fresh", "own@example.com", farFuture)); err != nil || email != "own@example.com" || infoHits.Load() != 0 {
-		t.Fatalf("email=%q err=%v", email, err)
-	}
-	// An expired token is not refreshed.
-	old := cliLoginJSON("rt-old", "", env.now().Add(-time.Hour).UTC().Format(time.RFC3339))
-	if _, err := g.t3ExchangeToken(env, old); err == nil || !strings.Contains(err.Error(), "expired") {
-		t.Fatalf("expired err = %v", err)
-	}
-	if _, err := g.t3Email(env, old); err == nil || tokenHits.Load() != 0 {
-		t.Fatalf("expired email err = %v", err)
-	}
-	// With the network off, a fresh token is not used.
-	env.DisableNetwork = true
-	if _, err := g.t3ExchangeToken(env, fresh); err == nil {
-		t.Fatal("network off must fail")
-	}
-}
-
-func TestT3LoginsForSlotIncludesNewFormat(t *testing.T) {
-	g := &Antigravity{}
-	f := newT3Fixture(t, "ok")
-	tg := t3Target(t, f)
-	slot := store.Slot{Number: 1, Dir: filepath.Join(f.env.Root, "antigravity", "accounts", "1"),
-		Meta: store.Meta{Email: "a@example.com"}}
-	if err := os.MkdirAll(slot.Dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	raw := cliLoginJSON("rt-a", "a@example.com", farFuture)
-	if err := g.saveLogin(f.env, &slot, tg, liveLogin{raw: raw, fp: fingerprintOf("rt-a")}); err != nil {
-		t.Fatal(err)
-	}
-	writeFile(t, f.cliPath(), raw)
-	got := g.t3LoginsForSlot(f.env, slot)
-	if len(got) != 1 || !bytes.Equal(got[0], raw) {
-		t.Fatalf("logins = %q", got)
-	}
-}
-
 func TestActivateOldSavedT3LoginForCLIRuntimeSignsInAgain(t *testing.T) {
 	g := &Antigravity{}
-	f := newBothFixture(t)
+	f := newBothFixtureOf(t, true)
 	f.emails["rt-t3-old"] = "a@example.com"
 	f.env.Targets = []string{"t3:antigravity"}
 	old := t3LoginJSON("rt-t3-old")
@@ -283,9 +215,9 @@ func TestActivateOldSavedT3LoginForCLIRuntimeSignsInAgain(t *testing.T) {
 	}
 }
 
-// An inactive account whose only T3 Code login is agy-format with an expired
-// access token keeps its cached reading, like agy.
-func TestCanFetchUsageSkipsExpiredCLILogin(t *testing.T) {
+// Meters come only from `agy usage`, so an account whose only login is in
+// T3 Code keeps its cached reading, fresh or expired, active or not.
+func TestCanFetchUsageOnlyThroughAgy(t *testing.T) {
 	g := &Antigravity{}
 	f := newT3Fixture(t, "ok")
 	f.useCLIRuntime(t)
@@ -294,18 +226,16 @@ func TestCanFetchUsageSkipsExpiredCLILogin(t *testing.T) {
 	if err := os.MkdirAll(slot.Dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	save := func(expiry string) {
-		raw := cliLoginJSON("rt-a", "", expiry)
+	for _, expiry := range []string{"2000-01-01T00:00:00Z", farFuture} {
+		raw := cliLoginJSON("rt-a", "a@example.com", expiry)
 		if err := g.saveLogin(f.env, &slot, tg, liveLogin{raw: raw, fp: fingerprintOf("rt-a")}); err != nil {
 			t.Fatal(err)
 		}
-	}
-	save("2000-01-01T00:00:00Z")
-	if g.CanFetchUsage(f.env, slot, false) {
-		t.Fatal("an expired agy-format T3 login must not be fetched")
-	}
-	save(farFuture)
-	if !g.CanFetchUsage(f.env, slot, false) {
-		t.Fatal("a fresh agy-format T3 login should be fetched")
+		writeFile(t, f.cliPath(), raw) // live in T3 Code too
+		for _, active := range []bool{false, true} {
+			if g.CanFetchUsage(f.env, slot, active) {
+				t.Fatalf("expiry %s active=%v: a T3 Code login must not be read", expiry, active)
+			}
+		}
 	}
 }

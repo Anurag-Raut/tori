@@ -2,22 +2,21 @@ package config
 
 import (
 	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/Anurag-Raut/tori/internal/store"
 )
 
 func TestUsageDefaultsAndSetUsage(t *testing.T) {
 	root := t.TempDir()
 
-	for _, k := range []string{"claude", "codex"} {
+	for _, k := range ToolKeys {
 		if !UsageEnabled(root, k) {
 			t.Fatalf("expected usage on by default for %s", k)
 		}
-	}
-	if UsageEnabled(root, "antigravity") {
-		t.Fatal("expected antigravity usage off by default")
 	}
 
 	if err := SetUsage(root, []string{"claude"}, false); err != nil {
@@ -37,8 +36,8 @@ func TestUsageDefaultsAndSetUsage(t *testing.T) {
 	if !UsageEnabled(root, "codex") {
 		t.Fatal("expected codex usage still on")
 	}
-	if UsageEnabled(root, "antigravity") {
-		t.Fatal("changing another tool must not turn on antigravity usage")
+	if !UsageEnabled(root, "antigravity") {
+		t.Fatal("changing another tool must keep antigravity usage on")
 	}
 
 	if err := SetUsage(root, []string{"claude"}, true); err != nil {
@@ -49,67 +48,56 @@ func TestUsageDefaultsAndSetUsage(t *testing.T) {
 	}
 }
 
-func TestAntigravityUsageNeedsExplicitOptIn(t *testing.T) {
+func TestAntigravityUsageOnByDefault(t *testing.T) {
+	if !UsageEnabled(t.TempDir(), "antigravity") {
+		t.Fatal("antigravity meters must be on by default")
+	}
+
 	root := t.TempDir()
-
-	// Earlier releases wrote usage.antigravity = true without asking.
-	if err := os.WriteFile(Path(root), []byte(`{"usage":{"antigravity":true}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if UsageEnabled(root, "antigravity") {
-		t.Fatal("expected legacy antigravity usage=true to be ignored")
-	}
-
-	if err := SetUsage(root, []string{"antigravity"}, true); err != nil {
+	// Earlier releases kept a separate consent flag; it no longer matters.
+	if err := os.WriteFile(Path(root), []byte(`{"usage":{"antigravity":true},"usageOptIn":{}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if !UsageEnabled(root, "antigravity") {
-		t.Fatal("expected antigravity usage on after opting in")
+		t.Fatal("usage.antigravity = true must turn meters on")
 	}
-	if err := SetUsage(root, []string{"claude"}, false); err != nil {
-		t.Fatal(err)
-	}
-	if !UsageEnabled(root, "antigravity") {
-		t.Fatal("changing another tool must keep the antigravity opt-in")
-	}
-
 	if err := SetUsage(root, []string{"antigravity"}, false); err != nil {
 		t.Fatal(err)
 	}
 	if UsageEnabled(root, "antigravity") {
 		t.Fatal("expected antigravity usage off after turning it off")
 	}
+	if raw := store.ReadJSONMap(Path(root)); raw["usageOptIn"] != nil {
+		t.Fatalf("usageOptIn should be dropped, got %v", raw)
+	}
+	if err := SetUsage(root, []string{"claude"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if UsageEnabled(root, "antigravity") {
+		t.Fatal("changing another tool must keep antigravity off")
+	}
+}
+
+func TestUsageTTLFor(t *testing.T) {
+	if UsageTTLFor("antigravity") != 5*time.Minute || UsageTTLFor("claude") != UsageTTL {
+		t.Fatalf("ttl antigravity=%v claude=%v", UsageTTLFor("antigravity"), UsageTTLFor("claude"))
+	}
 }
 
 func TestDisclaimerLines(t *testing.T) {
-	// Claude-only stays short with no provider-specific warning.
 	claudeLines := DisclaimerLines([]string{"claude"})
-	if len(claudeLines) != 2 {
-		t.Fatalf("expected 2 lines for claude, got %d: %v", len(claudeLines), claudeLines)
-	}
-	if claudeLines[0] != DisclaimerHead || claudeLines[1] != DisclaimerTail {
+	if len(claudeLines) != 2 || claudeLines[0] != DisclaimerHead || claudeLines[1] != DisclaimerTail {
 		t.Fatalf("unexpected claude disclaimer lines: %v", claudeLines)
 	}
-
-	// Antigravity includes Google's terms warning.
-	lines := DisclaimerLines([]string{"claude", "antigravity"})
-	joined := strings.Join(lines, "\n")
-	if !strings.Contains(joined, DisclaimerHead) {
-		t.Fatal("missing DisclaimerHead")
-	}
-	if !strings.Contains(joined, DisclaimerTool["antigravity"]) {
-		t.Fatal("missing antigravity disclaimer")
-	}
-	if !strings.Contains(joined, DisclaimerTail) {
-		t.Fatal("missing DisclaimerTail")
-	}
-	for _, want := range []string{"internal quota API", "flagged", "suspended"} {
-		if !strings.Contains(DisclaimerTool["antigravity"], want) {
-			t.Fatalf("antigravity warning must mention %q", want)
+	joined := strings.Join(DisclaimerLines([]string{"claude", "antigravity"}), "\n")
+	for _, want := range []string{DisclaimerHead, DisclaimerNote["antigravity"], DisclaimerTail, "agy usage"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("disclaimer missing %q: %s", want, joined)
 		}
 	}
-	if UsageEnabled(t.TempDir(), "antigravity") {
-		t.Fatal("antigravity meters must be off by default")
+	for _, gone := range []string{"internal quota API", "flagged"} {
+		if strings.Contains(joined, gone) {
+			t.Fatalf("disclaimer still mentions %q", gone)
+		}
 	}
-	_ = filepath.Base(joined)
 }

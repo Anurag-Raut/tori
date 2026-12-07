@@ -193,14 +193,7 @@ func (m Model) dialogChoices() []dialogChoice {
 		}
 
 	case dialogMetersOn:
-		if m.dlg.provider != nil && m.dlg.provider.Key() == "antigravity" {
-			// Antigravity: Not now is default (index 0).
-			return []dialogChoice{
-				{id: "cancel", label: "Not now"},
-				{id: "enable", label: "I understand, turn on"},
-			}
-		}
-		// Standard disclaimer: Turn on is default (index 0).
+		// Turn on is default (index 0).
 		return []dialogChoice{
 			{id: "enable", label: "Turn on"},
 			{id: "cancel", label: "Not now"},
@@ -495,10 +488,8 @@ func (m Model) buildDialog() (string, []dialogHit, dialogRect) {
 		}
 		lines = append(lines, m.theme.dialogTitle.Render(fmt.Sprintf("Turn on meters for %s?", toolName)))
 		lines = append(lines, "")
-		if warnText, hasExtra := config.DisclaimerTool[toolKey]; hasExtra {
-			addWrappedPrefix(m.glyphs.warn+" ", warnText, m.theme.warn)
-			lines = append(lines, "")
-			addWrapped(config.DisclaimerTail, m.theme.dim)
+		if note, ok := config.DisclaimerNote[toolKey]; ok {
+			addWrapped(note+" "+config.DisclaimerTail, m.theme.dim)
 		} else {
 			addWrapped(config.DisclaimerHead+" "+config.DisclaimerTail, m.theme.dim)
 		}

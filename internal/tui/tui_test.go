@@ -548,7 +548,7 @@ func TestRegressionNoChevronAndSameHeightForSelectedRow(t *testing.T) {
 	th := newTheme(false)
 	g := newGlyphs(false, true)
 	cols := computeWideColumns(99, 2)
-	state := rowState(acct, true, false, now)
+	state := rowState(acct, "claude", true, false, now)
 
 	unselected := renderWideAccountRow(acct, state, cols, th.rowNormal, g, false, "", 0, now)
 	selected := renderWideAccountRow(acct, state, cols, th.rowSelected, g, false, "", 0, now)
@@ -1093,7 +1093,7 @@ func TestMetersToggleAndAddFlow(t *testing.T) {
 		t.Fatal("expected esc to cancel meters dialog")
 	}
 
-	// Antigravity Turn-on dialog defaults to "Not now".
+	// Antigravity Turn-on dialog defaults to "Turn on", like the others.
 	m.usageOn["antigravity"] = false
 	m.selectedID = rowID{providerKey: "antigravity", placeholder: true}
 	next, _ = m.Update(keyRune('u'))
@@ -1101,8 +1101,8 @@ func TestMetersToggleAndAddFlow(t *testing.T) {
 	if m.dlg.kind != dialogMetersOn {
 		t.Fatalf("expected dialogMetersOn for antigravity, got %v", m.dlg.kind)
 	}
-	if c := m.dialogChoices()[m.dlg.cursor]; c.id != "cancel" {
-		t.Fatalf("expected 'Not now' default for Antigravity, got %+v", c)
+	if c := m.dialogChoices()[m.dlg.cursor]; c.id != "enable" {
+		t.Fatalf("expected 'Turn on' default for Antigravity, got %+v", c)
 	}
 	next, _ = m.Update(keyType(tea.KeyEsc))
 	m = next.(Model)

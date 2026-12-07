@@ -131,29 +131,3 @@ func TestAntigravityAgyUsageDroppedAfterAccountChange(t *testing.T) {
 		t.Fatalf("err = %v, want another account", err)
 	}
 }
-
-// An expired agy-format T3 Code login used to hide the "open agy to renew"
-// hint behind its own error, which the picker showed as "offline".
-func TestExpiredCLILoginShowsRenewHint(t *testing.T) {
-	g := &Antigravity{}
-	f := newT3Fixture(t, "ok")
-	f.useCLIRuntime(t)
-	tg := t3Target(t, f)
-	slot := store.Slot{Number: 1, Dir: filepath.Join(f.env.Root, "antigravity", "accounts", "1")}
-	if err := os.MkdirAll(slot.Dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	f.env.DisableNetwork = false // Fetch only runs with network on; this login needs none.
-	raw := cliLoginJSON("rt-a", "", "2000-01-01T00:00:00Z")
-	if err := g.saveLogin(f.env, &slot, tg, liveLogin{raw: raw, fp: fingerprintOf("rt-a")}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := g.Fetch(f.env, slot, true, nil); !errors.Is(err, ErrPerm) {
-		t.Fatalf("active: err = %v, want ErrPerm", err)
-	}
-	_, err := g.Fetch(f.env, slot, false, nil)
-	var ue *UsageError
-	if !errors.As(err, &ue) || ue.Text != "not signed in" {
-		t.Fatalf("inactive: err = %v, want not signed in", err)
-	}
-}

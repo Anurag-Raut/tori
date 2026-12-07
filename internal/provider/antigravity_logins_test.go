@@ -2,78 +2,68 @@ package provider
 
 import (
 	"bytes"
-	"io"
+	"errors"
 	"net/http"
-	"net/http/httptest"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/Anurag-Raut/tori/internal/store"
 )
 
-// bothFixture has agy (keyring login) and one T3 Code instance, with a fake
-// Google that answers email lookups by refresh token.
+// bothFixture has agy (keyring login) and one T3 Code instance. T3 Code runs
+// the agy CLI runtime, whose logins carry their email, unless legacy is set.
+// Any web request fails the test: Antigravity code never makes one.
 type bothFixture struct {
 	*t3Fixture
 	keyring *memKeyring
 	warns   []string
 	ran     [][]string
-	emails  map[string]string // refresh token -> email
-	mu      sync.Mutex
-	lookups []string
+	emails  map[string]string // refresh token -> email inside the T3 login
+	legacy  bool
 }
 
-func newBothFixture(t *testing.T) *bothFixture {
+func newBothFixture(t *testing.T) *bothFixture { return newBothFixtureOf(t, false) }
+
+func newBothFixtureOf(t *testing.T, legacy bool) *bothFixture {
 	t.Helper()
-	f := &bothFixture{t3Fixture: newT3Fixture(t, "ok"), keyring: newMemKeyring(), emails: map[string]string{}}
+	f := &bothFixture{t3Fixture: newT3Fixture(t, "ok"), keyring: newMemKeyring(), emails: map[string]string{}, legacy: legacy}
 	env := f.env
 	bin := filepath.Join(env.Home, ".local", "bin", "agy")
 	if err := store.WriteBytesAtomic(bin, []byte("stub"), 0o700, false); err != nil {
 		t.Fatal(err)
 	}
-	f.useLegacyRuntime(t) // these tests use the old acp_token.json login
+	if legacy {
+		f.useLegacyRuntime(t)
+	} else {
+		f.useCLIRuntime(t)
+	}
 	env.Keyring = f.keyring
 	env.DisableNetwork = false
 	env.RunCommand = func(cmd *exec.Cmd) error { f.ran = append(f.ran, cmd.Args); return nil }
 	env.Warn = func(m string) { f.warns = append(f.warns, m) }
 	env.HTTPClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		switch req.URL.String() {
-		case "https://oauth2.googleapis.com/token":
-			body, _ := io.ReadAll(req.Body)
-			form, _ := url.ParseQuery(string(body))
-			rt := form.Get("refresh_token")
-			if form.Get("grant_type") != "refresh_token" || form.Get("client_id") != "cid" || form.Get("client_secret") != "csecret" {
-				return jsonResponse(400, map[string]any{}), nil
-			}
-			if _, ok := f.emails[rt]; !ok {
-				return jsonResponse(500, map[string]any{}), nil
-			}
-			return jsonResponse(200, map[string]any{"access_token": "AT-for-" + rt}), nil
-		case agyUserinfoURL:
-			f.lookups = append(f.lookups, req.Header.Get("Authorization"))
-			rt := strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer AT-for-")
-			return jsonResponse(200, map[string]any{"email": f.emails[rt]}), nil
-		}
-		t.Errorf("unexpected request %s", req.URL)
-		return jsonResponse(500, nil), nil
+		t.Errorf("Antigravity must make no web requests: %s", req.URL)
+		return nil, errors.New("forbidden")
 	})}
 	return f
 }
 
+// t3Login is a T3 Code login for refresh token rt in the instance's format.
+func (f *bothFixture) t3Login(rt string) []byte {
+	if f.legacy {
+		return t3LoginJSON(rt)
+	}
+	return cliLoginJSON(rt, f.emails[rt], "2999-01-01T00:00:00Z")
+}
+
 func (f *bothFixture) agyLive() string { return f.keyring.items[agyKeyringKey] }
 
-func (f *bothFixture) t3Path() string {
-	return filepath.Join(f.profile, "antigravity-acp", "acp_token.json")
-}
+func (f *bothFixture) t3Path() string { return t3TokenFile(f.profile, !f.legacy) }
 
 func (f *bothFixture) setT3(t *testing.T, raw []byte) {
 	t.Helper()
@@ -89,7 +79,7 @@ func TestBothTargetsGroupByEmailAndSwapExactBytes(t *testing.T) {
 	g := &Antigravity{}
 	f.emails["rt-t3a"], f.emails["rt-t3b"] = "a@example.com", "b@example.com"
 	a, b := agyLoginJSON("rt-a", "a@example.com"), agyLoginJSON("rt-b", "b@example.com")
-	ta, tb := t3LoginJSON("rt-t3a"), t3LoginJSON("rt-t3b")
+	ta, tb := f.t3Login("rt-t3a"), f.t3Login("rt-t3b")
 
 	f.keyring.items[agyKeyringKey] = a
 	f.setT3(t, ta)
@@ -163,9 +153,6 @@ func TestBothTargetsGroupByEmailAndSwapExactBytes(t *testing.T) {
 			t.Fatalf("output contains %q", s)
 		}
 	}
-	if len(f.lookups) != 2 {
-		t.Fatalf("expected one lookup per new T3 login, got %d", len(f.lookups))
-	}
 }
 
 func runtimeNotWindows() bool { return os.PathSeparator == '/' }
@@ -175,16 +162,16 @@ func TestT3ResavesCurrentLoginAndWarnsWhenUnsaved(t *testing.T) {
 	g := &Antigravity{}
 	f.env.Targets = []string{"t3:antigravity"}
 	f.emails["rt-t3a"], f.emails["rt-t3b"] = "a@example.com", "b@example.com"
-	f.setT3(t, t3LoginJSON("rt-t3a"))
+	f.setT3(t, f.t3Login("rt-t3a"))
 	if _, err := g.Add(f.env, nil); err != nil {
 		t.Fatal(err)
 	}
-	f.setT3(t, t3LoginJSON("rt-t3b"))
+	f.setT3(t, f.t3Login("rt-t3b"))
 	if _, err := g.Add(f.env, nil); err != nil {
 		t.Fatal(err)
 	}
 	// T3 Code refreshed account 2's login (same token, new bytes): it is kept on switch.
-	changed := bytes.Replace(t3LoginJSON("rt-t3b"), []byte("proj"), []byte("proj2"), 1)
+	changed := bytes.Replace(f.t3Login("rt-t3b"), []byte("AT-rt-t3b"), []byte("AT-renewed"), 1)
 	f.setT3(t, changed)
 	if _, err := Switch(f.env, g, "1"); err != nil {
 		t.Fatal(err)
@@ -196,7 +183,7 @@ func TestT3ResavesCurrentLoginAndWarnsWhenUnsaved(t *testing.T) {
 		t.Fatal("the current login was not re-saved before switching")
 	}
 	// A login nobody saved is reported.
-	f.setT3(t, t3LoginJSON("rt-stranger"))
+	f.setT3(t, f.t3Login("rt-stranger"))
 	if _, err := Switch(f.env, g, "1"); err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +200,7 @@ func TestT3ResavesCurrentLoginAndWarnsWhenUnsaved(t *testing.T) {
 }
 
 func TestT3SignsInFreshOnlyWithoutSavedLogin(t *testing.T) {
-	f := newBothFixture(t)
+	f := newBothFixtureOf(t, true) // the fake runtime signs in through the old ACP flow
 	g := &Antigravity{}
 	f.emails["rt-t3-new"] = "a@example.com"
 	a := agyLoginJSON("rt-a", "a@example.com")
@@ -226,7 +213,7 @@ func TestT3SignsInFreshOnlyWithoutSavedLogin(t *testing.T) {
 	if _, err := g.Add(f.env, nil); err != nil {
 		t.Fatal(err)
 	}
-	old := t3LoginJSON("rt-t3-old")
+	old := f.t3Login("rt-t3-old")
 	f.setT3(t, old)
 	f.rt = "rt-t3-new"
 
@@ -238,7 +225,7 @@ func TestT3SignsInFreshOnlyWithoutSavedLogin(t *testing.T) {
 	if want := []string{"initialize", "authenticate"}; !reflect.DeepEqual(f.calls(t), want) {
 		t.Fatalf("runtime calls = %v: sign-in must not log out", f.calls(t))
 	}
-	if !bytes.Equal(f.t3Live(), t3LoginJSON("rt-t3-new")) || f.agyLive() != a {
+	if !bytes.Equal(f.t3Live(), f.t3Login("rt-t3-new")) || f.agyLive() != a {
 		t.Fatal("logins not swapped in")
 	}
 	if left, _ := os.ReadDir(filepath.Join(f.env.Root, "tmp")); len(left) != 0 {
@@ -268,89 +255,26 @@ func TestT3SignsInFreshOnlyWithoutSavedLogin(t *testing.T) {
 	}
 }
 
-func TestT3EmailLookupFailureSavesWithoutEmail(t *testing.T) {
-	f := newBothFixture(t) // the fake Google doesn't know this token: 500
-	g := &Antigravity{}
-	f.setT3(t, t3LoginJSON("rt-unknown"))
-	out, err := g.Add(f.env, nil)
-	if err != nil || !strings.Contains(strings.Join(out, "\n"), "Saved without an email") {
-		t.Fatalf("out=%v err=%v", out, err)
-	}
-	slot := mustSlot(t, g, f.env, 1)
-	if slot.Meta.Email != "" || len(slot.Meta.Fingerprints) != 1 {
-		t.Fatalf("meta = %+v", slot.Meta)
-	}
-	// Re-adding finds the same slot by fingerprint, with no new lookup.
-	n := len(f.lookups)
-	if _, err := g.Add(f.env, nil); err != nil {
-		t.Fatal(err)
-	}
-	if slots, _ := g.Slots(f.env); len(slots) != 1 || len(f.lookups) != n {
-		t.Fatalf("slots=%d lookups=%d", len(slots), len(f.lookups))
-	}
-}
-
-func TestT3EmailLookupWithTestServer(t *testing.T) {
-	var gotForm url.Values
-	var gotAuth string
-	mux := http.NewServeMux()
-	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		gotForm, _ = url.ParseQuery(string(body))
-		if r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/x-www-form-urlencoded" {
-			t.Errorf("bad token request %s %s", r.Method, r.Header.Get("Content-Type"))
+func TestT3LoginWithoutEmailSavesWithoutEmail(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		f := newBothFixtureOf(t, legacy) // no email inside, and Tori doesn't ask Google
+		g := &Antigravity{}
+		f.setT3(t, f.t3Login("rt-unknown"))
+		out, err := g.Add(f.env, nil)
+		if err != nil || !strings.Contains(strings.Join(out, "\n"), "Saved without an email") {
+			t.Fatalf("legacy=%v out=%v err=%v", legacy, out, err)
 		}
-		_, _ = w.Write([]byte(`{"access_token":"tmp-access","expires_in":3599}`))
-	})
-	mux.HandleFunc("/userinfo", func(w http.ResponseWriter, r *http.Request) {
-		gotAuth = r.Header.Get("Authorization")
-		_, _ = w.Write([]byte(`{"email":" Person@Example.com "}`))
-	})
-	srv := httptest.NewServer(mux)
-	defer srv.Close()
-	oldAllowed, oldInfo := tokenURIAllowed, googleUserinfoURL
-	tokenURIAllowed = func(string) bool { return true }
-	googleUserinfoURL = srv.URL + "/userinfo"
-	defer func() { tokenURIAllowed, googleUserinfoURL = oldAllowed, oldInfo }()
-
-	env, _ := newTestEnv(t, http.DefaultTransport)
-	raw := []byte(`{"client_id":"cid","client_secret":"cs","refresh_token":"rt-1","token_uri":"` + srv.URL + `/token","scopes":["x"],"project_id":"p"}`)
-	email, err := (&Antigravity{}).t3Email(env, raw)
-	if err != nil || email != "Person@Example.com" {
-		t.Fatalf("email=%q err=%v", email, err)
-	}
-	if gotForm.Get("grant_type") != "refresh_token" || gotForm.Get("client_id") != "cid" || gotForm.Get("client_secret") != "cs" || gotForm.Get("refresh_token") != "rt-1" {
-		t.Fatalf("form = %v", gotForm)
-	}
-	if gotAuth != "Bearer tmp-access" {
-		t.Fatalf("auth = %q", gotAuth)
-	}
-	// Nothing is written anywhere.
-	if _, err := os.Stat(env.Root); err == nil {
-		t.Fatal("lookup wrote files")
-	}
-}
-
-func TestTokenAddressIsRestrictedToGoogle(t *testing.T) {
-	for raw, want := range map[string]bool{
-		"https://oauth2.googleapis.com/token":              true,
-		"https://accounts.google.com/o/oauth2/token":       true,
-		"http://oauth2.googleapis.com/token":               false,
-		"https://evil.example/token":                       false,
-		"https://oauth2.googleapis.com.evil.example/token": false,
-		"https://user@oauth2.googleapis.com/token":         false,
-	} {
-		if got := tokenURIAllowed(raw); got != want {
-			t.Errorf("%s: %v, want %v", raw, got, want)
+		slot := mustSlot(t, g, f.env, 1)
+		if slot.Meta.Email != "" || len(slot.Meta.Fingerprints) != 1 {
+			t.Fatalf("meta = %+v", slot.Meta)
 		}
-	}
-	env, _ := newTestEnv(t, roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		t.Errorf("must not send anything to %s", r.URL)
-		return nil, io.EOF
-	}))
-	raw := []byte(`{"client_id":"c","client_secret":"s","refresh_token":"r","token_uri":"https://evil.example/token"}`)
-	if _, err := (&Antigravity{}).t3Email(env, raw); err == nil || strings.Contains(err.Error(), "evil") && strings.Contains(err.Error(), "s") && strings.Contains(err.Error(), "refresh") {
-		t.Fatalf("err = %v", err)
+		// Re-adding finds the same slot by fingerprint.
+		if _, err := g.Add(f.env, nil); err != nil {
+			t.Fatal(err)
+		}
+		if slots, _ := g.Slots(f.env); len(slots) != 1 {
+			t.Fatalf("slots=%d", len(slots))
+		}
 	}
 }
 
@@ -374,7 +298,7 @@ func TestAddCapturesAllTargetsIgnoringRememberedSelection(t *testing.T) {
 	// `tori g add` with no flags must still capture T3 as well as agy.
 	f.env.Targets = nil
 	f.emails["rt-t3-1"] = "a@example.com"
-	f.setT3(t, t3LoginJSON("rt-t3-1"))
+	f.setT3(t, f.t3Login("rt-t3-1"))
 	if _, err := g.Add(f.env, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -393,7 +317,7 @@ func TestAddAliasNotDuplicatedAcrossDifferentAccounts(t *testing.T) {
 	g := &Antigravity{}
 	f.emails["rt-t3-b"] = "b@example.com"
 	f.keyring.items[agyKeyringKey] = agyLoginJSON("rt-agy-a", "a@example.com")
-	f.setT3(t, t3LoginJSON("rt-t3-b"))
+	f.setT3(t, f.t3Login("rt-t3-b"))
 	if _, err := g.Add(f.env, []string{"work"}); err != nil {
 		t.Fatal(err)
 	}
@@ -419,12 +343,12 @@ func TestCurrentFollowsRememberedTarget(t *testing.T) {
 	f.emails["rt-t3-2"] = "b@example.com"
 
 	f.keyring.items[agyKeyringKey] = agyLoginJSON("rt-agy-1", "a@example.com")
-	f.setT3(t, t3LoginJSON("rt-t3-1"))
+	f.setT3(t, f.t3Login("rt-t3-1"))
 	if _, err := g.Add(f.env, nil); err != nil {
 		t.Fatal(err)
 	}
 	f.keyring.items[agyKeyringKey] = agyLoginJSON("rt-agy-2", "b@example.com")
-	f.setT3(t, t3LoginJSON("rt-t3-2"))
+	f.setT3(t, f.t3Login("rt-t3-2"))
 	if _, err := g.Add(f.env, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -481,12 +405,12 @@ func TestReconcileLiveUpdatesRotatedT3Token(t *testing.T) {
 	f.emails["rt-t3-2-rotated"] = "b@example.com"
 
 	f.keyring.items[agyKeyringKey] = agyLoginJSON("rt-agy-1", "a@example.com")
-	f.setT3(t, t3LoginJSON("rt-t3-1"))
+	f.setT3(t, f.t3Login("rt-t3-1"))
 	if _, err := g.Add(f.env, nil); err != nil {
 		t.Fatal(err)
 	}
 	f.keyring.items[agyKeyringKey] = agyLoginJSON("rt-agy-2", "b@example.com")
-	f.setT3(t, t3LoginJSON("rt-t3-2"))
+	f.setT3(t, f.t3Login("rt-t3-2"))
 	if _, err := g.Add(f.env, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -499,11 +423,13 @@ func TestReconcileLiveUpdatesRotatedT3Token(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Simulate T3 Code rotating acp_token.json's refresh_token in the background.
-	f.setT3(t, t3LoginJSON("rt-t3-2-rotated"))
+	// Simulate T3 Code renewing its login with a new refresh token.
+	f.setT3(t, f.t3Login("rt-t3-2-rotated"))
 
-	// Networked Entries reconciles the rotated token back to slot 2 so Current stays 2.
-	entries, cur, err := Entries(f.env, g, true, false)
+	// Entries matches the renewed login by its email and saves it to slot 2,
+	// without the network.
+	f.env.DisableNetwork = true
+	entries, cur, err := Entries(f.env, g, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -513,10 +439,11 @@ func TestReconcileLiveUpdatesRotatedT3Token(t *testing.T) {
 	if !slices.Contains(entries[1].SignedIn, "T3 Code") {
 		t.Fatalf("expected slot 2 SignedIn to include T3 Code, got %v", entries[1].SignedIn)
 	}
-	// Subsequent offline check must now match immediately without network.
-	f.env.DisableNetwork = true
 	slots, _ := g.Slots(f.env)
-	if cur := g.Current(f.env, slots); cur == nil || *cur != 2 {
-		t.Fatalf("offline current after reconcile = %v, want 2", cur)
+	if fp := slots[1].Meta.Fingerprints[t3TargetID("antigravity")]; fp != fingerprintOf("rt-t3-2-rotated") {
+		t.Fatalf("renewed login not saved to slot 2: %+v", slots[1].Meta)
+	}
+	if raw, has, err := g.savedLogin(f.env, slots[1], t3Target(t, f.t3Fixture)); err != nil || !has || !bytes.Equal(raw, f.t3Login("rt-t3-2-rotated")) {
+		t.Fatalf("saved login = %s has=%v err=%v", raw, has, err)
 	}
 }

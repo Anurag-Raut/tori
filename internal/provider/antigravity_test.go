@@ -623,39 +623,6 @@ func TestAntigravityLegacyTokenCleanup(t *testing.T) {
 	}
 }
 
-func agyQuotaTransport(t *testing.T, email *string, calls *int) http.RoundTripper {
-	var mu sync.Mutex
-	return roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		*calls++
-		if got := req.Header.Get("Authorization"); got != "Bearer live-access" {
-			t.Errorf("unexpected authorization %q", got)
-		}
-		switch req.URL.String() {
-		case agyUserinfoURL:
-			return jsonResponse(200, map[string]any{"email": *email}), nil
-		case agyDailyEndpoint + "/v1internal:retrieveUserQuotaSummary":
-			return jsonResponse(200, map[string]any{}), nil // empty: try the next endpoint
-		case agyProdEndpoint + "/v1internal:retrieveUserQuotaSummary":
-			return jsonResponse(500, map[string]any{"error": "boom"}), nil
-		case agyDailyEndpoint + "/v1internal:fetchAvailableModels":
-			return jsonResponse(200, map[string]any{
-				"models": map[string]any{
-					"gemini-2.5-pro": map[string]any{
-						"modelProvider":   "MODEL_PROVIDER_GOOGLE",
-						"quotaInfo":       map[string]any{"remainingFraction": 0.75},
-						"weeklyQuotaInfo": map[string]any{"remainingFraction": 0.4},
-					},
-				},
-			}), nil
-		default:
-			t.Errorf("unexpected URL: %s", req.URL.String())
-			return nil, errors.New("unexpected")
-		}
-	})
-}
-
 func agyTokenJSON(access string, expiry time.Time) string {
 	return agyTokenJSONFor(access, "never-used", expiry)
 }
@@ -665,19 +632,35 @@ func agyTokenJSONFor(access, refresh string, expiry time.Time) string {
 		expiry.Format(time.RFC3339Nano) + `"},"auth_method":"consumer"}`
 }
 
-func TestAntigravityQuotaOnlyForSignedInAccount(t *testing.T) {
-	email := "work@example.com"
-	calls := 0
-	f := newAgyFixture(t, agyQuotaTransport(t, &email, &calls))
+// noWeb fails the test on any web request: Antigravity code never makes one.
+func noWeb(t *testing.T) http.RoundTripper {
+	return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		t.Errorf("Antigravity must make no web requests: %s", req.URL)
+		return nil, errors.New("forbidden")
+	})
+}
+
+// answerAgyUsage makes the fixture's agy print a quota sample for `usage`.
+func answerAgyUsage(t *testing.T, f *agyFixture, envs *[][]string) {
+	f.env.RunCommand = func(cmd *exec.Cmd) error {
+		f.ran = append(f.ran, cmd.Args)
+		if envs != nil {
+			*envs = append(*envs, cmd.Env)
+		}
+		_, err := cmd.Stdout.Write([]byte(agyUsageSample + "\n"))
+		return err
+	}
+}
+
+func TestAntigravityQuotaOnlyForAccountSignedInToAgy(t *testing.T) {
+	f := newAgyFixture(t, noWeb(t))
 	g := &Antigravity{}
 	key := agyKeyringService + "\x00" + agyKeyringUser
 	f.keyring.items[key] = agyTokenJSONFor("live-access", "rt-work", f.clock.Add(2*time.Hour))
 	if _, err := g.Add(f.env, []string{"work"}); err != nil {
 		t.Fatal(err)
 	}
-	// An inactive agy-only account whose saved access token has expired cannot
-	// be refreshed without a T3 login, so it must not be fetched.
-	f.keyring.items[key] = agyTokenJSONFor("expired-access", "rt-personal", f.clock.Add(-time.Hour))
+	f.keyring.items[key] = agyTokenJSONFor("other-access", "rt-personal", f.clock.Add(2*time.Hour))
 	if _, err := g.Add(f.env, []string{"personal"}); err != nil {
 		t.Fatal(err)
 	}
@@ -685,190 +668,155 @@ func TestAntigravityQuotaOnlyForSignedInAccount(t *testing.T) {
 	if _, err := Switch(f.env, g, "work"); err != nil {
 		t.Fatal(err)
 	}
-
-	// Meters are off by default: no network.
+	f.envMap["GEMINI_API_KEY"] = "leak"
+	f.env.ProcEnviron = func() []string {
+		return []string{"PATH=/usr/bin", "GEMINI_API_KEY=leak", "AGY_CLI_DISABLE_AUTO_UPDATE=false"}
+	}
+	var envs [][]string
+	answerAgyUsage(t, f, &envs)
+	f.ran = nil
 	writes := f.keyring.writes
-	if _, _, err := Entries(f.env, g, true, false); err != nil {
-		t.Fatal(err)
-	}
-	if calls != 0 {
-		t.Fatalf("meters off: calls=%d", calls)
-	}
 
-	if err := config.SetUsage(f.env.Root, []string{"antigravity"}, true); err != nil {
-		t.Fatal(err)
-	}
+	// Meters are on by default; only the account signed in to agy is read.
 	entries, _, err := Entries(f.env, g, true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	u := entries[0].Usage
-	if u == nil || len(u.Windows) != 2 || u.Windows[0].Pct != 25 || u.Windows[1].Pct != 60 {
+	if want := [][]string{{f.bin, "usage", "--json"}}; !reflect.DeepEqual(f.ran, want) {
+		t.Fatalf("ran %v, want %v", f.ran, want)
+	}
+	if u := entries[0].Usage; u == nil || u.Error != nil || len(u.Windows) != 2 || u.Windows[1].Pct != 36.2 {
 		t.Fatalf("signed-in account usage: %+v", u)
 	}
-	if entries[0].Email != "work@example.com" {
-		t.Fatalf("expected learned email, got %q", entries[0].Email)
-	}
 	if entries[1].Usage != nil {
-		t.Fatalf("expired inactive agy-only account must not be read: %+v", entries[1].Usage)
+		t.Fatalf("an account not signed in to agy must not be read: %+v", entries[1].Usage)
+	}
+	if got := envs[0]; !slices.Contains(got, "AGY_CLI_DISABLE_AUTO_UPDATE=true") || slices.Contains(got, "GEMINI_API_KEY=leak") || slices.Contains(got, "AGY_CLI_DISABLE_AUTO_UPDATE=false") {
+		t.Fatalf("agy env = %v", got)
 	}
 	if f.keyring.writes != writes {
 		t.Fatalf("quota wrote to the keyring %d times", f.keyring.writes-writes)
 	}
 
-	// A different account signed in directly in agy must not be shown as this one.
-	email = "someone-else@example.com"
-	f.clock = f.clock.Add(10 * time.Minute)
-	entries, _, err = Entries(f.env, g, true, false)
-	if err != nil {
+	// The reading is kept for 5 minutes, then read again.
+	f.clock = f.clock.Add(4 * time.Minute)
+	if _, _, err := Entries(f.env, g, true, false); err != nil || len(f.ran) != 1 {
+		t.Fatalf("read again within 5 minutes: ran=%d err=%v", len(f.ran), err)
+	}
+	f.clock = f.clock.Add(2 * time.Minute)
+	if _, _, err := Entries(f.env, g, true, false); err != nil || len(f.ran) != 2 {
+		t.Fatalf("not read again after 5 minutes: ran=%d err=%v", len(f.ran), err)
+	}
+
+	// Switching to the other account reads it; the first keeps its reading.
+	if _, err := Switch(f.env, g, "personal"); err != nil {
 		t.Fatal(err)
 	}
-	u = entries[0].Usage
-	if u == nil || u.Error == nil || *u.Error != "another account is signed in" || entries[0].Email != "work@example.com" {
-		t.Fatalf("mismatched account: %+v email=%q", u, entries[0].Email)
+	entries, _, err = Entries(f.env, g, true, false)
+	if err != nil || len(f.ran) != 3 || entries[1].Usage == nil || entries[0].Usage == nil || len(entries[0].Usage.Windows) != 2 {
+		t.Fatalf("after switch: ran=%d entries=%+v err=%v", len(f.ran), entries, err)
+	}
+
+	// Meters off: agy never runs.
+	if err := config.SetUsage(f.env.Root, []string{"antigravity"}, false); err != nil {
+		t.Fatal(err)
+	}
+	f.clock = f.clock.Add(time.Hour)
+	if _, _, err := Entries(f.env, g, true, true); err != nil || len(f.ran) != 3 {
+		t.Fatalf("meters off ran agy: ran=%d err=%v", len(f.ran), err)
 	}
 }
 
-func TestAntigravityQuotaForAllSlotsViaSavedLogins(t *testing.T) {
-	f := newBothFixture(t)
+func TestAntigravityAgyUsageErrors(t *testing.T) {
+	f := newAgyFixture(t, noWeb(t))
 	g := &Antigravity{}
-	prevTokenAllowed := tokenURIAllowed
-	prevUserinfo := googleUserinfoURL
-	tokenURIAllowed = func(string) bool { return true }
-	googleUserinfoURL = "https://userinfo.test/me"
-	t.Cleanup(func() {
-		tokenURIAllowed = prevTokenAllowed
-		googleUserinfoURL = prevUserinfo
-	})
-
-	f.env.HTTPClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		switch req.URL.String() {
-		case "https://oauth2.googleapis.com/token":
-			_ = req.ParseForm()
-			rt := req.FormValue("refresh_token")
-			return jsonResponse(200, map[string]any{"access_token": "at-" + rt}), nil
-		case "https://userinfo.test/me":
-			switch req.Header.Get("Authorization") {
-			case "Bearer agy-work", "Bearer at-rt-t3-work":
-				return jsonResponse(200, map[string]any{"email": "work@example.com"}), nil
-			case "Bearer agy-personal", "Bearer at-rt-t3-personal":
-				return jsonResponse(200, map[string]any{"email": "personal@example.com"}), nil
-			}
-			return jsonResponse(401, map[string]any{}), nil
-		case agyDailyEndpoint + "/v1internal:retrieveUserQuotaSummary":
-			switch req.Header.Get("Authorization") {
-			case "Bearer agy-work", "Bearer at-rt-t3-work":
-				return jsonResponse(200, map[string]any{
-					"buckets": []any{
-						map[string]any{"bucketId": "gemini-5h", "window": "5h", "remainingFraction": 1.0},
-						map[string]any{"bucketId": "gemini-weekly", "window": "weekly", "remainingFraction": 0.1},
-					},
-				}), nil
-			case "Bearer at-rt-t3-personal":
-				return jsonResponse(200, map[string]any{
-					"buckets": []any{
-						map[string]any{"bucketId": "gemini-5h", "window": "5h", "remainingFraction": 0.7},
-						map[string]any{"bucketId": "gemini-weekly", "window": "weekly", "remainingFraction": 0.2},
-					},
-				}), nil
-			}
-			return jsonResponse(401, map[string]any{}), nil
-		default:
-			t.Errorf("unexpected URL: %s", req.URL.String())
-			return nil, errors.New("unexpected")
+	key := agyKeyringService + "\x00" + agyKeyringUser
+	f.keyring.items[key] = agyTokenJSONFor("live-access", "rt-work", f.clock.Add(2*time.Hour))
+	if _, err := g.Add(f.env, []string{"work"}); err != nil {
+		t.Fatal(err)
+	}
+	slot := mustSlot(t, g, f.env, 1)
+	run := func(stderr string) error {
+		f.env.RunCommand = func(cmd *exec.Cmd) error {
+			_, _ = cmd.Stderr.Write([]byte(stderr))
+			return errors.New("exit status 1")
 		}
-	})}
-
-	clock := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-	f.env.Now = func() time.Time { return clock }
-
-	// Slot 1 (work): fresh agy token + T3 login.
-	f.keyring.items[agyKeyringKey] = `{"token":{"access_token":"agy-work","refresh_token":"rt-agy-work","expiry":"` + clock.Add(2*time.Hour).Format(time.RFC3339Nano) + `"},"auth_method":"consumer","id_token_email":"work@example.com"}`
-	f.setT3(t, t3LoginJSON("rt-t3-work"))
-	if _, err := g.Add(f.env, []string{"work"}); err != nil {
-		t.Fatal(err)
+		_, err := g.Fetch(f.env, slot, true, nil)
+		return err
 	}
-
-	// Slot 2 (personal): expired agy token + valid T3 login.
-	f.keyring.items[agyKeyringKey] = `{"token":{"access_token":"agy-personal-expired","refresh_token":"rt-agy-personal","expiry":"` + clock.Add(-time.Hour).Format(time.RFC3339Nano) + `"},"auth_method":"consumer","id_token_email":"personal@example.com"}`
-	f.setT3(t, t3LoginJSON("rt-t3-personal"))
-	if _, err := g.Add(f.env, []string{"personal"}); err != nil {
-		t.Fatal(err)
+	if err := run("Error: Please sign in to view account usage."); !errors.Is(err, ErrPerm) {
+		t.Fatalf("sign-in error = %v, want ErrPerm", err)
 	}
-
-	// Switch both to slot 1 so slot 2 is inactive.
-	if _, err := Switch(f.env, g, "1"); err != nil {
-		t.Fatal(err)
-	}
-	if err := config.SetUsage(f.env.Root, []string{"antigravity"}, true); err != nil {
-		t.Fatal(err)
-	}
-	entries, _, err := Entries(f.env, g, true, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if entries[0].Usage == nil || len(entries[0].Usage.Windows) != 2 || entries[0].Usage.Windows[0].Pct != 0 || entries[0].Usage.Windows[1].Pct != 90 {
-		t.Fatalf("slot 1 usage = %+v", entries[0].Usage)
-	}
-	if entries[1].Usage == nil || len(entries[1].Usage.Windows) != 2 || entries[1].Usage.Windows[0].Pct != 30 || entries[1].Usage.Windows[1].Pct != 80 {
-		t.Fatalf("inactive slot 2 usage = %+v", entries[1].Usage)
-	}
-
-	// Now switch ONLY T3 Code to slot 2 (split targets: agy=slot 1, T3=slot 2).
-	f.env.Targets = []string{t3TargetID("antigravity")}
-	if _, err := Switch(f.env, g, "2"); err != nil {
-		t.Fatal(err)
-	}
-	clock = clock.Add(10 * time.Minute)
-	entries, cur, err := Entries(f.env, g, true, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cur == nil || *cur != 2 || entries[0].Active || !entries[1].Active {
-		t.Fatalf("expected slot 2 active after T3-only switch, cur=%v entries=%+v", cur, entries)
-	}
-	if entries[0].Usage == nil || entries[0].Usage.Error != nil || entries[0].Usage.Windows[0].Pct != 0 {
-		t.Fatalf("split slot 1 usage = %+v", entries[0].Usage)
-	}
-	if entries[1].Usage == nil || entries[1].Usage.Error != nil || entries[1].Usage.Windows[0].Pct != 30 {
-		t.Fatalf("split slot 2 usage = %+v", entries[1].Usage)
+	if err := run("dial tcp: no route to host"); err == nil || errors.Is(err, ErrPerm) {
+		t.Fatalf("network error = %v, want a plain error", err)
 	}
 }
 
-func TestAntigravityQuotaNeverRenewsExpiredLogin(t *testing.T) {
-	calls := 0
-	email := "work@example.com"
-	f := newAgyFixture(t, agyQuotaTransport(t, &email, &calls))
+// agy reads the keyring unless it runs over SSH, and never the App's file, so
+// Tori only reads quota when that login belongs to the account.
+func TestAntigravityQuotaFollowsTheLoginAgyReads(t *testing.T) {
+	f := newAgyFixture(t, noWeb(t))
 	g := &Antigravity{}
-	// No keyring entry: agy's token file is the fallback.
-	tokenFile := filepath.Join(f.env.Home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
-	if err := store.WriteBytesAtomic(tokenFile, []byte(agyTokenJSON("live-access", f.clock.Add(-time.Hour))), 0o600, false); err != nil {
-		t.Fatal(err)
-	}
+	key := agyKeyringService + "\x00" + agyKeyringUser
+	f.keyring.items[key] = agyTokenJSONFor("live-access", "rt-work", f.clock.Add(2*time.Hour))
 	if _, err := g.Add(f.env, []string{"work"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := config.SetUsage(f.env.Root, []string{"antigravity"}, true); err != nil {
-		t.Fatal(err)
+	slot := mustSlot(t, g, f.env, 1)
+	if !g.CanFetchUsage(f.env, slot, true) {
+		t.Fatal("the keyring login should be read")
 	}
-	entries, _, err := Entries(f.env, g, true, false)
-	if err != nil {
-		t.Fatal(err)
+	f.env.ProcEnviron = func() []string { return []string{"SSH_CONNECTION=1.2.3.4 5 6.7.8.9 22"} }
+	if g.CanFetchUsage(f.env, slot, true) {
+		t.Fatal("over SSH agy reads its token file, not the keyring")
 	}
-	u := entries[0].Usage
-	if u == nil || u.Error == nil || *u.Error != g.PermError() {
-		t.Fatalf("expected renew hint, got %+v", u)
-	}
-	if calls != 0 {
-		t.Fatalf("expired login must not reach the network, calls=%d", calls)
-	}
+	f.env.ProcEnviron = func() []string { return nil }
 
-	if err := os.WriteFile(tokenFile, []byte(agyTokenJSON("live-access", f.clock.Add(time.Hour))), 0o600); err != nil {
+	// Only the App's file holds the login: agy usage wouldn't read it.
+	delete(f.keyring.items, key)
+	app := filepath.Join(f.env.Home, filepath.FromSlash(agyAppTokenRel))
+	if err := store.WriteBytesAtomic(app, []byte(agyTokenJSONFor("live-access", "rt-work", f.clock.Add(2*time.Hour))), 0o600, false); err != nil {
 		t.Fatal(err)
 	}
-	f.clock = f.clock.Add(10 * time.Minute)
-	entries, _, err = Entries(f.env, g, true, false)
-	if err != nil || entries[0].Usage == nil || len(entries[0].Usage.Windows) != 2 {
-		t.Fatalf("token file fallback: %+v err=%v", entries[0].Usage, err)
+	if g.CanFetchUsage(f.env, slot, true) {
+		t.Fatal("the App's file is not what agy usage reads")
+	}
+	// agy's own token file is.
+	cli := filepath.Join(f.env.Home, filepath.FromSlash(agyCLITokenRel))
+	if err := store.WriteBytesAtomic(cli, []byte(agyTokenJSONFor("live-access", "rt-work", f.clock.Add(2*time.Hour))), 0o600, false); err != nil {
+		t.Fatal(err)
+	}
+	if !g.CanFetchUsage(f.env, slot, true) {
+		t.Fatal("agy's token file should be read")
+	}
+	// Without agy installed nothing is read.
+	if err := os.Remove(f.bin); err != nil {
+		t.Fatal(err)
+	}
+	if g.CanFetchUsage(f.env, slot, true) {
+		t.Fatal("no agy, no meters")
+	}
+}
+
+// No Antigravity source file may reach the web itself: Tori never uses an
+// Antigravity login outside Google's own agy.
+func TestAntigravitySourceMakesNoWebRequests(t *testing.T) {
+	files, err := filepath.Glob("antigravity*.go")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("files=%v err=%v", files, err)
+	}
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		src, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, banned := range []string{`"net/http"`, "HTTPJSON(", ".client()", "googleapis.com/"} {
+			if bytes.Contains(src, []byte(banned)) {
+				t.Errorf("%s uses %s", name, banned)
+			}
+		}
 	}
 }
