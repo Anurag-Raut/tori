@@ -1653,6 +1653,17 @@ func (m Model) adjustFooterHints(hints []footerHint) []footerHint {
 				}
 			}
 		}
+		if a := row.account; a != nil && a.SwitchToCheck && m.usageOn[row.provider.Key()] {
+			desc := "switch to check"
+			if age, ok := usageAge(a.Usage, m.now); ok {
+				desc += " (read " + formatAge(age) + ")"
+			}
+			for j := range hints {
+				if hints[j].action == "enter" {
+					hints[j].desc = desc
+				}
+			}
+		}
 	}
 	if m.legacyProvider() != nil {
 		// First, so a narrow footer never cuts it off.

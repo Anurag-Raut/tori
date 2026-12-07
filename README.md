@@ -145,7 +145,7 @@ tori g login work --t3    # pick targets: --agy, --t3 (all T3 Code instances), -
   ```
 
   `--bin <path>` picks the agy used for a first sign-in. `tori g target help` lists every option.
-- **Quota comes from `agy usage`.** Tori runs Google's own `agy usage --json` for the account signed in to `agy` (every 5 minutes while the picker is open, or on `r`); `agy` renews its own login when needed. Tori never sends an Antigravity login anywhere itself. Other accounts keep their last reading, and a window whose reset time has passed shows as full. Turn meters off with `tori usage off g`.
+- **Quota comes from `agy usage`.** Tori runs Google's own `agy usage --json` for the account signed in to `agy` (every 5 minutes while the picker is open, or on `r`); `agy` renews its own login when needed. Tori never sends an Antigravity login anywhere itself. Other accounts keep their last reading, and a window whose reset time has passed shows as full; after 30 minutes they say "switch to check". Turn meters off with `tori usage off g`.
 
 #### Upgrading from 0.3.0 or earlier
 

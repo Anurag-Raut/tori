@@ -155,7 +155,7 @@ func renderWideWindowArea(
 		return rs.warn.Render(g.wait) + rs.dim.Render(fitCell(waitText, max(0, areaW-iconW), false))
 
 	case stateOutdated:
-		return renderWideWindowCells(staleWindowViews(acct.Usage, now, cols.maxWindows), cols, rs, g, noColor)
+		return renderWideWindowCells(staleWindowViews(acct, now, cols.maxWindows), cols, rs, g, noColor)
 
 	case stateOffline:
 		views := buildWindowViews(acct.Usage, now)
@@ -242,12 +242,16 @@ func renderSingleWideWindow(v windowView, barW int, rs rowStyles, g glyphs, noCo
 		if lipgloss.Width(note) > 2+6 {
 			note = v.note
 		}
+		noteStyle := rs.dim
+		if v.act {
+			noteStyle = rs.warn
+		}
 		return lipgloss.JoinHorizontal(lipgloss.Top,
 			label,
 			bar,
 			rs.space.Render(" "),
 			pct,
-			rs.dim.Render(fitCell(note, 2+6, false)),
+			noteStyle.Render(fitCell(note, 2+6, false)),
 		)
 	}
 
@@ -381,7 +385,12 @@ func renderNarrowCollapsed(
 		views := buildWindowViews(acct.Usage, now)
 		if low, ok := lowestWindow(views); ok {
 			txt := strings.TrimSpace(formatPct(low.leftPct)) + " old"
-			rightPart = rs.dim.Render(txt)
+			style := rs.dim
+			if acct.SwitchToCheck {
+				txt = strings.TrimSpace(formatPct(low.leftPct)) + " switch"
+				style = rs.warn
+			}
+			rightPart = style.Render(txt)
 			rightW = lipgloss.Width(txt)
 		}
 	case stateError:
@@ -543,7 +552,7 @@ func renderNarrowExpanded(
 			rPad,
 		))
 	case stateOutdated:
-		views := staleWindowViews(acct.Usage, now, len(acct.Usage.Windows))
+		views := staleWindowViews(acct, now, len(acct.Usage.Windows))
 		for _, v := range views {
 			lines = append(lines, renderNarrowWindowLine(v, innerW, indent, rPad, rs, g, noColor))
 		}
@@ -618,7 +627,15 @@ func renderNarrowWindowLine(v windowView, innerW int, indent, rPad string, rs ro
 	resetPart := ""
 	if v.note != "" {
 		if rem := innerW - used; rem > 0 {
-			resetPart = rs.dim.Render(fitCell("  "+v.note, rem, false))
+			text := v.note
+			if v.noteLong != "" && lipgloss.Width(v.noteLong)+2 <= rem {
+				text = v.noteLong
+			}
+			noteStyle := rs.dim
+			if v.act {
+				noteStyle = rs.warn
+			}
+			resetPart = noteStyle.Render(fitCell("  "+text, rem, false))
 			used += rem
 		}
 	} else if v.hasReset {

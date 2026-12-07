@@ -1021,3 +1021,26 @@ func TestSignInDialogT3CLIRuntimeAsksForCode(t *testing.T) {
 		m = nextAuthMsg(t, m)
 	}
 }
+
+// With an account only a switch can read selected, Enter says what it does.
+func TestFooterSaysSwitchToCheck(t *testing.T) {
+	env, _ := setupTestEnv(t, nil)
+	env.DisableNetwork = true
+	m := NewModel(env)
+	m.layout.contentW = 200
+	now := time.Date(2026, 12, 5, 13, 0, 0, 0, time.UTC)
+	m.now = now
+	fetched := float64(now.Add(-45 * time.Minute).Unix())
+	acct := provider.AccountEntry{Number: 2, Email: "b@example.com", SwitchToCheck: true,
+		Usage: &provider.UsageInfo{FetchedAt: &fetched, Windows: []provider.Window{{Label: "5h", Pct: 10}}}}
+	m.data["antigravity"] = []provider.AccountEntry{acct}
+	m.usageOn["antigravity"] = true
+	m.selectedID = rowID{providerKey: "antigravity", slotNum: 2, email: "b@example.com"}
+	if footer, _ := m.renderFooter(); !strings.Contains(footer, "switch to check (read 45m ago)") {
+		t.Fatalf("footer = %q", footer)
+	}
+	m.data["antigravity"][0].SwitchToCheck = false
+	if footer, _ := m.renderFooter(); strings.Contains(footer, "switch to check") {
+		t.Fatalf("footer = %q", footer)
+	}
+}

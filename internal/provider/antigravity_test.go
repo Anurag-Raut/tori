@@ -820,3 +820,47 @@ func TestAntigravitySourceMakesNoWebRequests(t *testing.T) {
 		}
 	}
 }
+
+// After 30 minutes, an account Tori can't read in place (not signed in to agy)
+// says to switch to it; the account signed in to agy never does.
+func TestAntigravitySwitchToCheckAfter30Minutes(t *testing.T) {
+	f := newAgyFixture(t, noWeb(t))
+	g := &Antigravity{}
+	key := agyKeyringService + "\x00" + agyKeyringUser
+	f.keyring.items[key] = agyTokenJSONFor("live-access", "rt-work", f.clock.Add(2*time.Hour))
+	if _, err := g.Add(f.env, []string{"work"}); err != nil {
+		t.Fatal(err)
+	}
+	f.keyring.items[key] = agyTokenJSONFor("other-access", "rt-personal", f.clock.Add(2*time.Hour))
+	if _, err := g.Add(f.env, []string{"personal"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Switch(f.env, g, "work"); err != nil {
+		t.Fatal(err)
+	}
+	answerAgyUsage(t, f, nil)
+	now := float64(f.clock.Unix())
+	for _, n := range []int{1, 2} {
+		cache := UsageCache{Windows: []Window{{Label: "5h", Pct: 10}}, FetchedAt: now}
+		if err := store.WriteJSONAtomic(filepath.Join(mustSlot(t, g, f.env, n).Dir, "usage.json"), cache, 0o600, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want bool) {
+		t.Helper()
+		entries, _, err := Entries(f.env, g, true, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if entries[0].SwitchToCheck {
+			t.Fatalf("the account signed in to agy must not say switch: %+v", entries[0])
+		}
+		if entries[1].SwitchToCheck != want {
+			t.Fatalf("switchToCheck = %v, want %v (age %v)", entries[1].SwitchToCheck, want, *entries[1].Usage.AgeSeconds)
+		}
+	}
+	f.clock = f.clock.Add(29 * time.Minute)
+	check(false)
+	f.clock = f.clock.Add(2 * time.Minute)
+	check(true)
+}

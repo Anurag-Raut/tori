@@ -1315,7 +1315,7 @@ func TestStaleWindowViews(t *testing.T) {
 			{Label: "7d", Pct: 52.4, ResetsAt: future},
 		},
 	}
-	views := staleWindowViews(u, now, 2)
+	views := staleWindowViews(provider.AccountEntry{Usage: u}, now, 2)
 	if len(views) != 2 {
 		t.Fatalf("got %d views", len(views))
 	}
@@ -1338,6 +1338,44 @@ func TestStaleWindowViews(t *testing.T) {
 	line := renderNarrowWindowLine(views[1], 40, "", "", th.rowNormal, newGlyphs(true, true), true)
 	if !strings.Contains(line, "26h ago") || !strings.Contains(line, "48%") {
 		t.Errorf("narrow stale line = %q", line)
+	}
+}
+
+// An account only a switch can read says so instead of its age: "switch" in
+// the reset cells, the full hint on narrow lines, and on the Enter hint.
+func TestStaleRowSaysSwitchToCheck(t *testing.T) {
+	now := time.Date(2026, 12, 5, 13, 0, 0, 0, time.UTC)
+	u := &provider.UsageInfo{
+		FetchedAt: ptrFloat(float64(now.Add(-45 * time.Minute).Unix())),
+		Windows: []provider.Window{
+			{Label: "5h", Pct: 12.7, ResetsAt: now.Add(2 * time.Hour).Format(time.RFC3339)},
+			{Label: "7d", Pct: 52.4, ResetsAt: now.Add(100 * time.Hour).Format(time.RFC3339)},
+		},
+	}
+	acct := provider.AccountEntry{Number: 2, Email: "b@example.com", Usage: u, SwitchToCheck: true}
+	views := staleWindowViews(acct, now, 2)
+	if v := views[1]; v.note != "switch" || v.noteLong != "switch to check, 45m ago" || !v.act {
+		t.Fatalf("view = %+v", v)
+	}
+	if views[0].note != "" {
+		t.Fatalf("only the last window carries the note: %+v", views[0])
+	}
+	th := newTheme(true)
+	g := newGlyphs(true, true)
+	if line := renderNarrowWindowLine(views[1], 60, "", "", th.rowNormal, g, true); !strings.Contains(line, "switch to check, 45m ago") {
+		t.Errorf("narrow line = %q", line)
+	}
+	if line := renderNarrowWindowLine(views[1], 30, "", "", th.rowNormal, g, true); !strings.Contains(line, "switch") || strings.Contains(line, "45m") {
+		t.Errorf("tight narrow line = %q", line)
+	}
+	cols := computeWideColumns(99, 2)
+	if row := renderWideAccountRow(acct, rowState(acct, "antigravity", true, false, now), cols, th.rowNormal, g, true, "", 0, now); !strings.Contains(row, "switch") {
+		t.Errorf("wide row = %q", row)
+	}
+	// Without the flag an old reading keeps its age.
+	acct.SwitchToCheck = false
+	if v := staleWindowViews(acct, now, 2)[1]; v.note != "45m ago" || v.act {
+		t.Fatalf("plain stale view = %+v", v)
 	}
 }
 
