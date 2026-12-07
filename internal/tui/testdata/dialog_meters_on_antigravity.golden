@@ -4,18 +4,14 @@
                          |                                                |                         
                          |  Turn on meters for Antigravity?               |                         
                          |                                                |                         
-                         |  ! Antigravity: meters call Google's internal  |                         
-                         |    quota API, not Antigravity's official       |                         
-                         |    interface. Google has said such calls can   |                         
-                         |    get an account flagged. Google's terms      |                         
-                         |    also restrict third-party tools; your       |                         
-                         |    account may be suspended. Turn this on      |                         
-                         |    only if you accept that risk.               |                         
+                         |  Antigravity: Tori runs Google's own `agy      |                         
+                         |  usage` for the account signed in to agy and   |                         
+                         |  never sends your login anywhere itself.       |                         
+                         |  Other accounts keep their last reading. You   |                         
+                         |  can turn this off any time.                   |                         
                          |                                                |                         
-                         |  You can turn this off any time.               |                         
-                         |                                                |                         
+                         |   Turn on                                      |                         
                          |   Not now                                      |                         
-                         |   I understand, turn on                        |                         
                          |                                                |                         
                          |  enter choose - esc cancel                     |                         
                          |                                                |                         

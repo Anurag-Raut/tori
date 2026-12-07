@@ -24,7 +24,7 @@ const usageText = `usage: tori [command] [args]
   tori [--ascii]              picker (enter switch · a add · d remove · u meters)
   tori list                   accounts per tool (--no-usage, --refresh, --json)
   tori status                 current account per tool
-  tori usage                  show usage meters per tool (Antigravity starts off)
+  tori usage                  show usage meters per tool
   tori usage on|off <c|x|g|all> [--yes]   toggle meters (on shows a disclaimer)
   tori switch                 rotate Claude Code and Codex to their next account
   tori c|x|g <sub>            Claude Code / Codex / Antigravity, also agy (e.g. tori g switch work)

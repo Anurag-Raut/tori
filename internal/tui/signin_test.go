@@ -384,6 +384,25 @@ func agyRow(t *testing.T, m Model, active bool) flatRow {
 
 // withT3Target adds a T3 Code Antigravity instance to the model's env. Its
 // runtime is a stub that is never started in these tests.
+// withT3CLITarget adds a T3 Code instance on the agy CLI runtime (T3 Code
+// 0.1.11 and later), whose login is antigravity-oauth-token.
+func withT3CLITarget(t *testing.T, m Model) Model {
+	t.Helper()
+	m = withT3Script(t, m, "stub", nil)
+	agy := filepath.Join(t.TempDir(), "agy")
+	if err := store.WriteBytesAtomic(agy, []byte("stub"), 0o700, false); err != nil {
+		t.Fatal(err)
+	}
+	base := m.env.Environ("T3CODE_HOME")
+	settings := map[string]any{"providerInstances": map[string]any{
+		"antigravity": map[string]any{"driver": "antigravity", "enabled": true, "config": map[string]any{"binaryPath": agy}},
+	}}
+	if err := store.WriteJSONAtomic(filepath.Join(base, "userdata", "settings.json"), settings, 0o600, false); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
 func withT3Target(t *testing.T, m Model) Model {
 	t.Helper()
 	return withT3Script(t, m, "stub", nil)
@@ -894,7 +913,7 @@ func tuiJSONResp(code int, body string) *http.Response {
 
 func TestSwitchSingleTargetMovesActiveDot(t *testing.T) {
 	m, _, _, _ := signInModel(t, "work", "personal")
-	m = withT3Target(t, m)
+	m = withT3CLITarget(t, m)
 	env := m.env
 	// Seed saved T3 logins on both slots and set T3 live to slot 1 (work).
 	g := &provider.Antigravity{}
@@ -908,24 +927,21 @@ func TestSwitchSingleTargetMovesActiveDot(t *testing.T) {
 		t.Fatal("missing T3 target")
 	}
 	t3File := filepath.Join(env.Environ("T3CODE_HOME"), "userdata", "providers", "antigravity",
-		"ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32", "antigravity-acp", "acp_token.json")
+		"ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32", "antigravity-acp", "antigravity-oauth-token")
+	// T3 Code's login carries its own email, so Tori groups it without asking Google.
 	writeT3 := func(rt string) {
-		raw := `{"client_id":"cid","client_secret":"cs","refresh_token":"` + rt + `","token_uri":"https://oauth2.googleapis.com/token"}`
+		email := "work@example.com"
+		if rt == "rt-t3-personal" {
+			email = "personal@example.com"
+		}
+		raw := `{"token":{"access_token":"at","refresh_token":"` + rt + `","expiry":"2999-01-01T00:00:00Z"},"auth_method":"consumer","id_token_email":"` + email + `"}`
 		if err := store.WriteBytesAtomic(t3File, []byte(raw), 0o600, false); err != nil {
 			t.Fatal(err)
 		}
 	}
 	env.HTTPClient = &http.Client{Transport: tuiRoundTrip(func(req *http.Request) (*http.Response, error) {
-		switch req.URL.String() {
-		case "https://oauth2.googleapis.com/token":
-			_ = req.ParseForm()
-			return tuiJSONResp(200, `{"access_token":"at-`+req.FormValue("refresh_token")+`"}`), nil
-		default:
-			if req.Header.Get("Authorization") == "Bearer at-rt-t3-personal" {
-				return tuiJSONResp(200, `{"email":"personal@example.com"}`), nil
-			}
-			return tuiJSONResp(200, `{"email":"work@example.com"}`), nil
-		}
+		t.Errorf("Antigravity must make no requests: %s", req.URL)
+		return nil, errors.New("forbidden")
 	})}
 	env.DisableNetwork = false
 	writeT3("rt-t3-work")

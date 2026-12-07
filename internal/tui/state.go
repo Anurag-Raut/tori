@@ -27,8 +27,9 @@ const (
 	stateExhausted
 )
 
-// outdatedAge is twice the usage cache TTL (2 * 180s = 6m).
-const outdatedAge = 2 * config.UsageTTL
+// outdatedAge is twice a tool's automatic refresh interval (6m for Claude
+// Code and Codex, 10m for Antigravity).
+func outdatedAge(key string) time.Duration { return 2 * config.UsageTTLFor(key) }
 
 // windowView holds display-ready values for one quota window.
 type windowView struct {
@@ -100,7 +101,7 @@ func isAuthError(errText string) bool {
 }
 
 // rowState determines the single display state for an account row.
-func rowState(acct provider.AccountEntry, metersOn, loading bool, now time.Time) accountRowState {
+func rowState(acct provider.AccountEntry, key string, metersOn, loading bool, now time.Time) accountRowState {
 	if !metersOn {
 		return stateMetersOff
 	}
@@ -134,7 +135,7 @@ func rowState(acct provider.AccountEntry, metersOn, loading bool, now time.Time)
 		}
 		return stateNoReading
 	}
-	if age, ok := usageAge(u, now); ok && age > outdatedAge {
+	if age, ok := usageAge(u, now); ok && age > outdatedAge(key) {
 		return stateOutdated
 	}
 

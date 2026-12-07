@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Anurag-Raut/tori/internal/store"
@@ -16,46 +17,82 @@ import (
 // agyUsageTimeout bounds `agy usage`, which normally answers in a few seconds.
 const agyUsageTimeout = 30 * time.Second
 
-// errT3LoginExpired marks a T3 Code login in agy's format whose access token
-// has expired. Tori can't renew it itself.
-var errT3LoginExpired = errors.New("the T3 Code login's access token has expired")
+// agyRunMu runs one `agy usage` at a time and keeps a switch from writing
+// agy's login while agy may be renewing it.
+var agyRunMu sync.Mutex
+
+// agyUsageEnvDrop are variables that would make agy use another login or
+// folder than the one Tori checked.
+var agyUsageEnvDrop = []string{"GEMINI_API_KEY", "GOOGLE_API_KEY", "GEMINI_HOME", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_GENAI_USE_VERTEXAI", "AGY_CLI_DISABLE_AUTO_UPDATE"}
 
 // agyUsage reads quota for slot by running `agy usage --json`, which renews
 // agy's own login when it has expired. Tori never touches the tokens: agy
 // does the sign-in work. It only runs while slot is the account signed in to
 // agy, and its answer is dropped if agy's login changed to another account.
 func (g *Antigravity) agyUsage(env *Env, slot store.Slot) ([]Window, error) {
+	agyRunMu.Lock()
+	defer agyRunMu.Unlock()
 	// agy reports on whoever is signed in, so the login must match this slot's
 	// own fingerprint; an old slot without one can't be told apart.
-	if _, ok := g.liveAgyForSlot(env, slot, false); !ok {
-		return nil, errors.New("agy is signed in to an unknown account")
+	tok, ok := g.liveAgyForSlot(env, slot, false)
+	if !ok {
+		return nil, &UsageError{Text: "not signed in to agy"}
 	}
 	bin, ok := g.binary(env)
 	if !ok {
-		return nil, errors.New("agy isn't installed")
+		return nil, &UsageError{Text: "agy isn't installed"}
 	}
 	if env.RunCommand == nil {
 		return nil, errors.New("can't run external commands here")
 	}
 	ctx, cancel := context.WithTimeout(env.context(), agyUsageTimeout)
 	defer cancel()
-	var out bytes.Buffer
+	var out, errOut bytes.Buffer
 	cmd := exec.CommandContext(ctx, bin, "usage", "--json")
 	// A neutral folder, no terminal input: agy must never wait on a prompt.
 	cmd.Dir = os.TempDir()
+	cmd.Env = agyUsageEnv(env.procEnviron())
 	cmd.Stdout = &out
+	cmd.Stderr = &errOut
+	cmd.Cancel = func() error { terminateProc(cmd); return nil }
+	cmd.WaitDelay = 2 * time.Second
 	detachFromTerminal(cmd)
-	if err := env.RunCommand(cmd); err != nil {
-		return nil, err
-	}
+	runErr := env.RunCommand(cmd)
 	if _, ok := g.liveAgyForSlot(env, slot, false); !ok {
 		return nil, &UsageError{Text: "another account is signed in"}
+	}
+	if runErr != nil {
+		msg := strings.ToLower(errOut.String() + out.String())
+		if strings.Contains(msg, "sign in") || !agyTokenFresh(tok, env.now()) {
+			// agy couldn't renew its login: opening agy signs in again.
+			return nil, ErrPerm
+		}
+		return nil, runErr
 	}
 	wins := parseAgyUsageOutput(out.Bytes())
 	if len(wins) == 0 {
 		return nil, errors.New("agy usage gave no quota")
 	}
 	return wins, nil
+}
+
+// agyUsageEnv is Tori's environment for `agy usage`, without variables that
+// redirect agy's login, and with agy's self-update off for the check.
+func agyUsageEnv(base []string) []string {
+	out := make([]string, 0, len(base)+1)
+	for _, kv := range base {
+		k, _, _ := strings.Cut(kv, "=")
+		drop := false
+		for _, d := range agyUsageEnvDrop {
+			if strings.EqualFold(k, d) {
+				drop = true
+			}
+		}
+		if !drop {
+			out = append(out, kv)
+		}
+	}
+	return append(out, "AGY_CLI_DISABLE_AUTO_UPDATE=true")
 }
 
 // parseAgyUsageOutput reads the JSON printed by `agy usage --json`. Its buckets

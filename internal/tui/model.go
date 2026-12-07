@@ -362,7 +362,7 @@ func (m Model) hasReadingRows() bool {
 			continue
 		}
 		for _, a := range m.data[p.Key()] {
-			if rowState(a, true, true, m.now) == stateReading {
+			if rowState(a, p.Key(), true, true, m.now) == stateReading {
 				return true
 			}
 		}
@@ -376,7 +376,7 @@ func (m Model) hasOfflineRows() bool {
 			continue
 		}
 		for _, a := range m.data[p.Key()] {
-			if rowState(a, true, m.loading, m.now) == stateOffline {
+			if rowState(a, p.Key(), true, m.loading, m.now) == stateOffline {
 				return true
 			}
 		}
@@ -857,7 +857,7 @@ func (m Model) handleAddStatus(msg addStatusMsg) (Model, tea.Cmd) {
 		// Initial open from Step 1: if the currently selected row is this slot
 		// AND its login was expired, offer Step 3 (Update slot) immediately.
 		for _, a := range m.data[msg.provider.Key()] {
-			if a.Number == slotN && rowState(a, m.usageOn[msg.provider.Key()], m.loading, m.now) == stateLoginExpired {
+			if a.Number == slotN && rowState(a, msg.provider.Key(), m.usageOn[msg.provider.Key()], m.loading, m.now) == stateLoginExpired {
 				m.dlg.kind = dialogAddAlreadySaved
 				m.dlg.stillSameLogin = false
 				return m, nil
@@ -1483,7 +1483,7 @@ func (m *Model) syncViewport() {
 			selected := rowCursor == selIdx
 			hovered := !selected && m.hoverID != nil && *m.hoverID == idForRow(rows[rowCursor])
 			rs := m.rowStylesFor(selected, hovered)
-			state := rowState(a, metersOn, m.loading, m.now)
+			state := rowState(a, p.Key(), metersOn, m.loading, m.now)
 
 			var block string
 			if m.layout.mode == layoutWide {

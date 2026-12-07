@@ -13,6 +13,9 @@ const (
 	// UsageTTL is the cache lifetime before a usage reading is fetched automatically.
 	UsageTTL = 180 * time.Second
 
+	// AntigravityUsageTTL is longer: each Antigravity reading runs agy itself.
+	AntigravityUsageTTL = 5 * time.Minute
+
 	// UsageMinRefresh is the minimum interval between manual refreshes (--refresh / r)
 	// for a slot that was just fetched, preventing rapid retries from hammering APIs.
 	UsageMinRefresh = 30 * time.Second
@@ -36,23 +39,26 @@ const (
 	DisclaimerTail = "You can turn this off any time."
 )
 
+// UsageTTLFor is the automatic refresh interval for a tool's meters.
+func UsageTTLFor(key string) time.Duration {
+	if key == "antigravity" {
+		return AntigravityUsageTTL
+	}
+	return UsageTTL
+}
+
 // ToolKeys lists the canonical provider keys in display order.
 var ToolKeys = []string{"claude", "codex", "antigravity"}
 
-// optInTools have meters off until the user explicitly turns them on.
-var optInTools = map[string]bool{"antigravity": true}
-
-// DisclaimerTool maps provider keys with notable terms risks to a short warning.
-var DisclaimerTool = map[string]string{
-	"antigravity": "Antigravity: meters call Google's internal quota API, not Antigravity's official interface. Google has said such calls can get an account flagged. Google's terms also restrict third-party tools; your account may be suspended. Turn this on only if you accept that risk.",
+// DisclaimerNote explains how a tool's meters read quota when that differs
+// from DisclaimerHead.
+var DisclaimerNote = map[string]string{
+	"antigravity": "Antigravity: Tori runs Google's own `agy usage` for the account signed in to agy and never sends your login anywhere itself. Other accounts keep their last reading.",
 }
 
 // Config represents ~/.tori/config.json.
 type Config struct {
 	Usage map[string]bool `json:"usage"`
-	// OptIn records explicit consent for optInTools. Usage alone is not enough
-	// for them, because earlier releases wrote usage.<key> = true without asking.
-	OptIn map[string]bool `json:"usageOptIn"`
 	// AntigravityTargets is the last choice of Antigravity targets to switch.
 	AntigravityTargets []string `json:"antigravityTargets,omitempty"`
 	// AntigravityCustom lists the Antigravity targets the user added.
@@ -129,12 +135,9 @@ func Load(root string) Config {
 }
 
 // UsageEnabled returns true by default unless config.json explicitly sets
-// usage.<key> = false. Opt-in tools are off unless usageOptIn.<key> = true.
+// usage.<key> = false.
 func UsageEnabled(root, key string) bool {
 	cfg := Load(root)
-	if optInTools[key] && !cfg.OptIn[key] {
-		return false
-	}
 	if enabled, ok := cfg.Usage[key]; ok {
 		return enabled
 	}
@@ -152,24 +155,16 @@ func SetUsage(root string, keys []string, enabled bool) error {
 		u = make(map[string]any)
 	}
 	for _, k := range ToolKeys {
-		if _, exists := u[k]; !exists && !optInTools[k] {
+		if _, exists := u[k]; !exists {
 			u[k] = true
 		}
 	}
-	optIn, ok := raw["usageOptIn"].(map[string]any)
-	if !ok || optIn == nil {
-		optIn = make(map[string]any)
-	}
 	for _, k := range keys {
 		u[k] = enabled
-		if optInTools[k] {
-			optIn[k] = enabled
-		}
 	}
 	raw["usage"] = u
-	if len(optIn) > 0 {
-		raw["usageOptIn"] = optIn
-	}
+	// Earlier releases kept Antigravity consent here; meters no longer need it.
+	delete(raw, "usageOptIn")
 	return store.WriteJSONAtomic(Path(root), raw, 0o600, false)
 }
 
@@ -178,8 +173,8 @@ func DisclaimerLines(keys []string) []string {
 	lines := make([]string, 0, len(keys)+2)
 	lines = append(lines, DisclaimerHead)
 	for _, k := range keys {
-		if text, ok := DisclaimerTool[k]; ok {
-			lines = append(lines, "Warning: "+text)
+		if text, ok := DisclaimerNote[k]; ok {
+			lines = append(lines, text)
 		}
 	}
 	lines = append(lines, DisclaimerTail)

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -60,6 +61,8 @@ func newTestEnv(t *testing.T, rt http.RoundTripper) (*Env, map[string]string) {
 		Environ: func(k string) string {
 			return envMap[k]
 		},
+		// A fixed environment, so a test run over SSH behaves the same.
+		ProcEnviron: func() []string { return []string{"PATH=/usr/bin:/bin"} },
 	}
 	return env, envMap
 }
@@ -73,6 +76,11 @@ func TestNoNetworkWhenUsageOff(t *testing.T) {
 	})
 
 	env, envMap := newTestEnv(t, forbidNet)
+	// Antigravity meters run agy: that must not happen either.
+	env.RunCommand = func(cmd *exec.Cmd) error {
+		t.Errorf("unexpected command when usage is off: %v", cmd.Args)
+		return errors.New("forbidden")
+	}
 	if err := config.SetUsage(env.Root, config.ToolKeys, false); err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +140,8 @@ func TestNoNetworkWhenUsageOff(t *testing.T) {
 		}
 	}
 
-	// Even if usage is turned ON in config.json, ForceUsageOff or DisableNetwork must make zero HTTP requests.
+	// Even if usage is turned ON in config.json, ForceUsageOff or DisableNetwork must make zero HTTP requests
+	// and run no agy.
 	if err := config.SetUsage(env.Root, config.ToolKeys, true); err != nil {
 		t.Fatal(err)
 	}
