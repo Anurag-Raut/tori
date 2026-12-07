@@ -16,6 +16,10 @@ const (
 	// AntigravityUsageTTL is longer: each Antigravity reading runs agy itself.
 	AntigravityUsageTTL = 5 * time.Minute
 
+	// SwitchToCheckAge is how old a reading may get before an account that
+	// only a switch can read (Antigravity not signed in to agy) says so.
+	SwitchToCheckAge = 30 * time.Minute
+
 	// UsageMinRefresh is the minimum interval between manual refreshes (--refresh / r)
 	// for a slot that was just fetched, preventing rapid retries from hammering APIs.
 	UsageMinRefresh = 30 * time.Second

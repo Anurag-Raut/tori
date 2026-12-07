@@ -44,6 +44,8 @@ type windowView struct {
 	frame     int    // animation frame for the loading shimmer
 	stale     bool   // an old reading, drawn dimmed
 	note      string // replaces the flag and reset cells, e.g. "26h ago"
+	noteLong  string // the note where there is room (narrow lines), if longer
+	act       bool   // the note asks for an action: drawn in the warning color
 }
 
 // isAPIKey reports whether an account entry represents an API-key slot (no usage).
@@ -193,15 +195,25 @@ func buildWindowViews(u *provider.UsageInfo, now time.Time) []windowView {
 }
 
 // staleWindowViews returns an old reading's windows, dimmed, with the reading's
-// age in place of the last shown window's reset time.
-func staleWindowViews(u *provider.UsageInfo, now time.Time, maxWindows int) []windowView {
-	views := buildWindowViews(u, now)
+// age in place of the last shown window's reset time. An account only a switch
+// can read says "switch" there instead.
+func staleWindowViews(acct provider.AccountEntry, now time.Time, maxWindows int) []windowView {
+	views := buildWindowViews(acct.Usage, now)
 	for i := range views {
 		views[i].stale = true
 		views[i].level = barStale
 	}
 	if last := min(len(views), maxWindows) - 1; last >= 0 {
-		if age, ok := usageAge(u, now); ok {
+		age, ok := usageAge(acct.Usage, now)
+		switch {
+		case acct.SwitchToCheck:
+			views[last].note = "switch"
+			views[last].noteLong = "switch to check"
+			if ok {
+				views[last].noteLong += ", " + formatAge(age)
+			}
+			views[last].act = true
+		case ok:
 			views[last].note = formatAge(age)
 		}
 	}

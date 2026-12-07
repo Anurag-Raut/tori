@@ -276,6 +276,9 @@ type AccountEntry struct {
 	Note   string     `json:"-"`
 	// SignedIn names the targets where the account is live now (Antigravity).
 	SignedIn []string `json:"-"`
+	// SwitchToCheck is set when the reading is old and Tori can't read this
+	// account until it is switched to (Antigravity not signed in to agy).
+	SwitchToCheck bool `json:"switchToCheck,omitempty"`
 }
 
 // JSONList is the schemaVersion 1 JSON payload for `tori <tool> list --json`.
@@ -915,9 +918,25 @@ func Entries(env *Env, p Provider, network, force bool) ([]AccountEntry, *int, e
 		}); ok {
 			entry.SignedIn = tp.SignedInTargets(env, s)
 		}
+		entry.SwitchToCheck = switchToCheck(env, p, s, entry)
 		out = append(out, entry)
 	}
 	return out, cur, nil
+}
+
+// switchToCheck reports whether e's reading is older than
+// config.SwitchToCheckAge on an account Tori can't read in place: only
+// switching to it gets a new reading.
+func switchToCheck(env *Env, p Provider, slot store.Slot, e AccountEntry) bool {
+	u := e.Usage
+	if e.Active || u == nil || u.AgeSeconds == nil || len(u.Windows) == 0 {
+		return false
+	}
+	if time.Duration(*u.AgeSeconds)*time.Second <= config.SwitchToCheckAge {
+		return false
+	}
+	f, ok := p.(slotUsageFilter)
+	return ok && !f.CanFetchUsage(env, slot, false)
 }
 
 // HTTPJSON performs an HTTP GET (body == nil) or POST (body != nil) and decodes JSON response.
