@@ -236,6 +236,10 @@ func renderSingleWideWindow(v windowView, barW int, rs rowStyles, g glyphs, noCo
 		pctStyle = rs.dim
 	}
 	pct := pctStyle.Render(fitCell(pctStr, 4, true))
+	gap := rs.space.Render(" ")
+	if v.approx {
+		gap, pct = "", pctStyle.Render(fitCell(approxPct(v.leftPct), 5, true))
+	}
 
 	if v.note != "" {
 		note := " " + v.note
@@ -249,7 +253,7 @@ func renderSingleWideWindow(v windowView, barW int, rs rowStyles, g glyphs, noCo
 		return lipgloss.JoinHorizontal(lipgloss.Top,
 			label,
 			bar,
-			rs.space.Render(" "),
+			gap,
 			pct,
 			noteStyle.Render(fitCell(note, 2+6, false)),
 		)
@@ -264,7 +268,7 @@ func renderSingleWideWindow(v windowView, barW int, rs rowStyles, g glyphs, noCo
 	return lipgloss.JoinHorizontal(lipgloss.Top,
 		label,
 		bar,
-		rs.space.Render(" "),
+		gap,
 		pct,
 		flagCell,
 		reset,
@@ -387,7 +391,10 @@ func renderNarrowCollapsed(
 			txt := strings.TrimSpace(formatPct(low.leftPct)) + " old"
 			style := rs.dim
 			if acct.SwitchToCheck {
-				txt = strings.TrimSpace(formatPct(low.leftPct)) + " switch"
+				txt = approxPct(low.leftPct)
+				if age, ok := usageAge(acct.Usage, now); ok {
+					txt += " " + formatAge(age)
+				}
 				style = rs.warn
 			}
 			rightPart = style.Render(txt)
@@ -622,6 +629,10 @@ func renderNarrowWindowLine(v windowView, innerW int, indent, rPad string, rs ro
 		pctStyle = rs.dim
 	}
 	pct := pctStyle.Render(fitCell(pctStr, 4, true))
+	gap := rs.space.Render(" ")
+	if v.approx {
+		gap, pct = "", pctStyle.Render(fitCell(approxPct(v.leftPct), 5, true))
+	}
 
 	used := labelW + barW + 1 + 4 + lipgloss.Width(flagStr)
 	resetPart := ""
@@ -654,7 +665,7 @@ func renderNarrowWindowLine(v windowView, innerW int, indent, rPad string, rs ro
 		tail = rs.space.Render(strings.Repeat(" ", rem))
 	}
 
-	parts := []string{indent, label, bar, rs.space.Render(" "), pct}
+	parts := []string{indent, label, bar, gap, pct}
 	if flagStyled != "" {
 		parts = append(parts, flagStyled)
 	}

@@ -1654,9 +1654,9 @@ func (m Model) adjustFooterHints(hints []footerHint) []footerHint {
 			}
 		}
 		if a := row.account; a != nil && a.SwitchToCheck && m.usageOn[row.provider.Key()] {
-			desc := "switch to check"
+			desc := "switch to refresh"
 			if age, ok := usageAge(a.Usage, m.now); ok {
-				desc += " (read " + formatAge(age) + ")"
+				desc = "switch to refresh (read " + formatAge(age) + ")"
 			}
 			for j := range hints {
 				if hints[j].action == "enter" {

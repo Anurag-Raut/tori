@@ -1036,11 +1036,11 @@ func TestFooterSaysSwitchToCheck(t *testing.T) {
 	m.data["antigravity"] = []provider.AccountEntry{acct}
 	m.usageOn["antigravity"] = true
 	m.selectedID = rowID{providerKey: "antigravity", slotNum: 2, email: "b@example.com"}
-	if footer, _ := m.renderFooter(); !strings.Contains(footer, "switch to check (read 45m ago)") {
+	if footer, _ := m.renderFooter(); !strings.Contains(footer, "switch to refresh (read 45m ago)") {
 		t.Fatalf("footer = %q", footer)
 	}
 	m.data["antigravity"][0].SwitchToCheck = false
-	if footer, _ := m.renderFooter(); strings.Contains(footer, "switch to check") {
+	if footer, _ := m.renderFooter(); strings.Contains(footer, "switch to refresh") {
 		t.Fatalf("footer = %q", footer)
 	}
 }

@@ -1341,9 +1341,9 @@ func TestStaleWindowViews(t *testing.T) {
 	}
 }
 
-// An account only a switch can read says so instead of its age: "switch" in
-// the reset cells, the full hint on narrow lines, and on the Enter hint.
-func TestStaleRowSaysSwitchToCheck(t *testing.T) {
+// An account only a switch can read shows its age in the warning color and
+// its percents as approximate ("~48%"), on wide, narrow and collapsed rows.
+func TestStaleRowShowsAgeForSwitchToCheck(t *testing.T) {
 	now := time.Date(2026, 12, 5, 13, 0, 0, 0, time.UTC)
 	u := &provider.UsageInfo{
 		FetchedAt: ptrFloat(float64(now.Add(-45 * time.Minute).Unix())),
@@ -1354,27 +1354,30 @@ func TestStaleRowSaysSwitchToCheck(t *testing.T) {
 	}
 	acct := provider.AccountEntry{Number: 2, Email: "b@example.com", Usage: u, SwitchToCheck: true}
 	views := staleWindowViews(acct, now, 2)
-	if v := views[1]; v.note != "switch" || v.noteLong != "switch to check, 45m ago" || !v.act {
+	if v := views[1]; v.note != "45m ago" || v.noteLong != "read 45m ago" || !v.act || !v.approx {
 		t.Fatalf("view = %+v", v)
+	}
+	if !views[0].approx {
+		t.Fatalf("every window is approximate: %+v", views[0])
 	}
 	if views[0].note != "" {
 		t.Fatalf("only the last window carries the note: %+v", views[0])
 	}
 	th := newTheme(true)
 	g := newGlyphs(true, true)
-	if line := renderNarrowWindowLine(views[1], 60, "", "", th.rowNormal, g, true); !strings.Contains(line, "switch to check, 45m ago") {
+	if line := renderNarrowWindowLine(views[1], 60, "", "", th.rowNormal, g, true); !strings.Contains(line, "~48%") || !strings.Contains(line, "read 45m ago") {
 		t.Errorf("narrow line = %q", line)
 	}
-	if line := renderNarrowWindowLine(views[1], 30, "", "", th.rowNormal, g, true); !strings.Contains(line, "switch") || strings.Contains(line, "45m") {
+	if line := renderNarrowWindowLine(views[1], 30, "", "", th.rowNormal, g, true); !strings.Contains(line, "45m ago") || strings.Contains(line, "read") {
 		t.Errorf("tight narrow line = %q", line)
 	}
 	cols := computeWideColumns(99, 2)
-	if row := renderWideAccountRow(acct, rowState(acct, "antigravity", true, false, now), cols, th.rowNormal, g, true, "", 0, now); !strings.Contains(row, "switch") {
+	if row := renderWideAccountRow(acct, rowState(acct, "antigravity", true, false, now), cols, th.rowNormal, g, true, "", 0, now); !strings.Contains(row, "~87%") || !strings.Contains(row, "~48%") || !strings.Contains(row, "45m ago") {
 		t.Errorf("wide row = %q", row)
 	}
 	// Without the flag an old reading keeps its age.
 	acct.SwitchToCheck = false
-	if v := staleWindowViews(acct, now, 2)[1]; v.note != "45m ago" || v.act {
+	if v := staleWindowViews(acct, now, 2)[1]; v.note != "45m ago" || v.act || v.approx {
 		t.Fatalf("plain stale view = %+v", v)
 	}
 }
