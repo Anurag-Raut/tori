@@ -316,6 +316,11 @@ func formatWait(sec int) string {
 
 // formatPct formats leftPct into a 4-cell right-aligned percent string ("100%", " 78%", "  0%").
 // Any strictly positive quota (< 0.5%) displays as "1%" to match the non-zero amber state.
+// approxPct is formatPct marked as approximate, e.g. "~52%", with no padding.
+func approxPct(leftPct float64) string {
+	return "~" + strings.TrimSpace(formatPct(leftPct))
+}
+
 func formatPct(leftPct float64) string {
 	if leftPct <= 0 {
 		return "  0%"

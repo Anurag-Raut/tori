@@ -709,7 +709,7 @@ func printProviderList(env *provider.Env, p provider.Provider, args []string, w 
 		}
 		line := provider.UsageLine(e.Usage, e.Note)
 		if e.SwitchToCheck && line != "" && e.Usage.AgeSeconds != nil {
-			line += fmt.Sprintf("   (read %s, switch to check)", provider.FmtAge(*e.Usage.AgeSeconds))
+			line += fmt.Sprintf("   (read %s, switch to refresh)", provider.FmtAge(*e.Usage.AgeSeconds))
 		}
 		lefts[i] = left
 		lines[i] = line
