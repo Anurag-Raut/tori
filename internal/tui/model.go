@@ -137,9 +137,11 @@ type Model struct {
 	hiddenBelow int
 	footerHits  []footerHit
 
-	loading   bool
-	headerMsg headerMsg
-	msgSeq    int
+	loading    bool
+	refreshing map[string]bool
+	inflight   int
+	headerMsg  headerMsg
+	msgSeq     int
 
 	dlg        dialogState
 	aliasInput textinput.Model
@@ -222,6 +224,7 @@ func NewModel(env *provider.Env) Model {
 		data:       make(map[string][]provider.AccountEntry),
 		errors:     make(map[string]string),
 		usageOn:    make(map[string]bool),
+		refreshing: make(map[string]bool),
 		legacy:     make(map[string][]string),
 		width:      100,
 		height:     24,
@@ -244,6 +247,8 @@ func NewModel(env *provider.Env) Model {
 	}
 	if m.anyUsageEnabled() && !m.env.DisableNetwork {
 		m.loading = true
+		m.inflight = 1
+		m.markRefreshing("")
 	}
 
 	// Start selection on the first active account if any, otherwise the first row.
@@ -353,6 +358,25 @@ func (m Model) anyUsageEnabled() bool {
 	return false
 }
 
+func (m *Model) markRefreshing(key string) {
+	if m.refreshing == nil {
+		m.refreshing = make(map[string]bool)
+	}
+	for _, p := range m.providers {
+		if (key == "" || p.Key() == key) && m.usageOn[p.Key()] {
+			m.refreshing[p.Key()] = true
+		}
+	}
+}
+
+func (m Model) accountState(a provider.AccountEntry, key string) accountRowState {
+	state := rowState(a, key, m.usageOn[key], m.loading, m.now)
+	if state == stateOutdated && m.loading && m.refreshing[key] && !a.SwitchToCheck {
+		return stateReading
+	}
+	return state
+}
+
 func (m Model) hasReadingRows() bool {
 	if !m.loading {
 		return false
@@ -362,7 +386,7 @@ func (m Model) hasReadingRows() bool {
 			continue
 		}
 		for _, a := range m.data[p.Key()] {
-			if rowState(a, p.Key(), true, true, m.now) == stateReading {
+			if m.accountState(a, p.Key()) == stateReading {
 				return true
 			}
 		}
@@ -432,6 +456,17 @@ func (m *Model) setHeaderMsg(kind headerMsgKind, text string) tea.Cmd {
 	default:
 		return nil
 	}
+}
+
+func (m *Model) startRefresh(key string, force bool) []tea.Cmd {
+	m.loading = true
+	m.inflight++
+	m.markRefreshing(key)
+	cmds := []tea.Cmd{fetchUsageCmd(m.env, m.providers, force, key)}
+	if !m.glyphs.noAnim {
+		cmds = append(cmds, m.spinner.Tick)
+	}
+	return cmds
 }
 
 func fetchUsageCmd(env *provider.Env, providers []provider.Provider, force bool, onlyKey string) tea.Cmd {
@@ -684,6 +719,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.now = m.currentNow()
 		if !m.loading && m.anyUsageEnabled() {
 			m.loading = true
+			m.inflight++
 			cmds := []tea.Cmd{
 				usageTickCmd(),
 				fetchUsageCmd(m.env, m.providers, false, ""),
@@ -715,7 +751,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 
 	case usageLoadedMsg:
-		m.loading = false
+		m.inflight = max(0, m.inflight-1)
+		m.loading = m.inflight > 0
+		if !m.loading {
+			clear(m.refreshing)
+		}
 		if !msg.now.IsZero() {
 			m.now = msg.now
 		}
@@ -738,10 +778,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.loadLocalData()
 		m.reconcileSelection()
-		m.syncViewport()
 		if msg.ok {
-			return m, m.setHeaderMsg(msgSuccess, fmt.Sprintf("Switched to %s", msg.email))
+			cmds := []tea.Cmd{m.setHeaderMsg(msgSuccess, fmt.Sprintf("Switched to %s", msg.email))}
+			if m.usageOn[msg.providerKey] && !m.env.DisableNetwork {
+				cmds = append(cmds, m.startRefresh(msg.providerKey, false)...)
+			}
+			m.syncViewport()
+			return m, tea.Batch(cmds...)
 		}
+		m.syncViewport()
 		return m, m.setHeaderMsg(msgError, fmt.Sprintf("couldn't switch %s %s", m.glyphs.sep, msg.errText))
 
 	case actionDoneMsg:
@@ -764,11 +809,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				cmds = append(cmds, c)
 			}
 			if msg.selectKey != "" && m.usageOn[msg.selectKey] {
-				m.loading = true
-				cmds = append(cmds, fetchUsageCmd(m.env, m.providers, false, msg.selectKey))
-				if !m.glyphs.noAnim {
-					cmds = append(cmds, m.spinner.Tick)
-				}
+				cmds = append(cmds, m.startRefresh(msg.selectKey, false)...)
+				m.syncViewport()
 			}
 			return m, tea.Batch(cmds...)
 		}
@@ -983,14 +1025,15 @@ func (m Model) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, m.setHeaderMsg(msgInfo, fmt.Sprintf("Meters off %s press u to turn on", m.glyphs.sep))
 		}
 		if m.loading {
-			return m, nil
+			m.markRefreshing("")
+			m.syncViewport()
+			if m.glyphs.noAnim {
+				return m, nil
+			}
+			return m, m.spinner.Tick
 		}
-		m.loading = true
+		cmds := m.startRefresh("", true)
 		m.syncViewport()
-		cmds := []tea.Cmd{fetchUsageCmd(m.env, m.providers, true, "")}
-		if !m.glyphs.noAnim && m.hasReadingRows() {
-			cmds = append(cmds, m.spinner.Tick)
-		}
 		return m, tea.Batch(cmds...)
 	}
 	return m, nil
@@ -1279,16 +1322,9 @@ func (m Model) executeDialogChoice(id string) (tea.Model, tea.Cmd) {
 			}
 			m.usageOn[p.Key()] = true
 			m.loadLocalData()
-			m.loading = true
 			m.reconcileSelection()
+			cmds := append(m.startRefresh(p.Key(), false), m.setHeaderMsg(msgSuccess, fmt.Sprintf("Meters on for %s", p.Title())))
 			m.syncViewport()
-			cmds := []tea.Cmd{
-				fetchUsageCmd(m.env, m.providers, false, p.Key()),
-				m.setHeaderMsg(msgSuccess, fmt.Sprintf("Meters on for %s", p.Title())),
-			}
-			if !m.glyphs.noAnim {
-				cmds = append(cmds, m.spinner.Tick)
-			}
 			return m, tea.Batch(cmds...)
 		}
 	}
@@ -1483,7 +1519,7 @@ func (m *Model) syncViewport() {
 			selected := rowCursor == selIdx
 			hovered := !selected && m.hoverID != nil && *m.hoverID == idForRow(rows[rowCursor])
 			rs := m.rowStylesFor(selected, hovered)
-			state := rowState(a, p.Key(), metersOn, m.loading, m.now)
+			state := m.accountState(a, p.Key())
 
 			var block string
 			if m.layout.mode == layoutWide {

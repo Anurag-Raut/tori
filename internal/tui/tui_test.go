@@ -1390,3 +1390,154 @@ func TestFormatAgeDays(t *testing.T) {
 		t.Errorf("72h = %q", got)
 	}
 }
+
+func oldReadingAccount(now time.Time, active, switchToCheck bool) provider.AccountEntry {
+	return provider.AccountEntry{
+		Number:        1,
+		Email:         "old@example.com",
+		Active:        active,
+		SwitchToCheck: switchToCheck,
+		Usage: &provider.UsageInfo{
+			FetchedAt: ptrFloat(float64(now.Add(-24 * time.Hour).Unix())),
+			Windows: []provider.Window{
+				{Label: "5h", Pct: 10, ResetsAt: now.Add(2 * time.Hour).Format(time.RFC3339)},
+				{Label: "7d", Pct: 40, ResetsAt: now.Add(100 * time.Hour).Format(time.RFC3339)},
+			},
+		},
+	}
+}
+
+func staleAntigravityModel(t *testing.T, acct provider.AccountEntry) Model {
+	t.Helper()
+	env, _ := setupTestEnv(t, nil)
+	env.DisableNetwork = true
+	m := NewModel(env)
+	m.usageOn["antigravity"] = true
+	m.errors["antigravity"] = ""
+	m.data["antigravity"] = []provider.AccountEntry{acct}
+	m.now = env.Now()
+	m.syncViewport()
+	return m
+}
+
+func TestAccountStateLoadsOldReadingOnlyWhenRefreshing(t *testing.T) {
+	now := fixedNow()
+	m := staleAntigravityModel(t, oldReadingAccount(now, true, false))
+	acct := m.data["antigravity"][0]
+	if got := m.accountState(acct, "antigravity"); got != stateOutdated {
+		t.Fatalf("idle state = %v, want outdated", got)
+	}
+	m.loading = true
+	if got := m.accountState(acct, "antigravity"); got != stateOutdated {
+		t.Fatalf("background fetch state = %v, want outdated", got)
+	}
+	m.markRefreshing("antigravity")
+	if got := m.accountState(acct, "antigravity"); got != stateReading {
+		t.Fatalf("refreshing state = %v, want reading", got)
+	}
+	acct.SwitchToCheck = true
+	if got := m.accountState(acct, "antigravity"); got != stateOutdated {
+		t.Fatalf("switch-to-check state = %v, want outdated", got)
+	}
+	m.loading = false
+	if got := m.accountState(m.data["antigravity"][0], "antigravity"); got != stateOutdated {
+		t.Fatalf("finished state = %v, want outdated", got)
+	}
+}
+
+func TestSwitchedAntigravityAccountShowsLoadingNotOldReading(t *testing.T) {
+	now := fixedNow()
+	m := staleAntigravityModel(t, oldReadingAccount(now, true, false))
+	if !strings.Contains(m.View(), "24h ago") {
+		t.Fatalf("expected old reading before switch:\n%s", m.View())
+	}
+	next, cmd := m.Update(actionDoneMsg{ok: true, text: "Switched to old@example.com", selectKey: "antigravity", now: now})
+	m = next.(Model)
+	if cmd == nil || !m.loading || !m.refreshing["antigravity"] {
+		t.Fatalf("expected a refresh to start: loading=%v refreshing=%v", m.loading, m.refreshing)
+	}
+	view := m.View()
+	if strings.Contains(view, "24h ago") || strings.Contains(view, "60%") {
+		t.Fatalf("old reading still shown while loading:\n%s", view)
+	}
+	if !m.hasReadingRows() {
+		t.Fatal("expected the switched row to count as loading")
+	}
+	fresh := oldReadingAccount(now, true, false)
+	fresh.Usage.FetchedAt = ptrFloat(float64(now.Unix()))
+	next, _ = m.Update(usageLoadedMsg{results: []usageResult{{key: "antigravity", accounts: []provider.AccountEntry{fresh}}}, now: now})
+	m = next.(Model)
+	if m.loading || len(m.refreshing) != 0 {
+		t.Fatalf("loading should end: loading=%v refreshing=%v", m.loading, m.refreshing)
+	}
+	if view := m.View(); !strings.Contains(view, "60%") || strings.Contains(view, "24h ago") {
+		t.Fatalf("expected fresh reading:\n%s", view)
+	}
+}
+
+func TestRefreshLoadingSurvivesEarlierBackgroundFetch(t *testing.T) {
+	now := fixedNow()
+	m := staleAntigravityModel(t, oldReadingAccount(now, true, false))
+	next, _ := m.Update(usageTickMsg(now))
+	m = next.(Model)
+	if !m.loading {
+		t.Fatal("expected background fetch to start")
+	}
+	if !strings.Contains(m.View(), "24h ago") {
+		t.Fatalf("background fetch should keep the old reading:\n%s", m.View())
+	}
+	next, _ = m.Update(actionDoneMsg{ok: true, text: "Switched", selectKey: "antigravity", now: now})
+	m = next.(Model)
+	stale := oldReadingAccount(now, true, false)
+	next, _ = m.Update(usageLoadedMsg{results: []usageResult{{key: "antigravity", accounts: []provider.AccountEntry{stale}}}, now: now})
+	m = next.(Model)
+	if !m.loading || m.accountState(m.data["antigravity"][0], "antigravity") != stateReading {
+		t.Fatalf("switch refresh still running; expected loading row:\n%s", m.View())
+	}
+	next, _ = m.Update(usageLoadedMsg{now: now})
+	m = next.(Model)
+	if m.loading {
+		t.Fatal("loading should end after both fetches")
+	}
+}
+
+func TestManualRefreshShowsLoadingForOldReadings(t *testing.T) {
+	now := fixedNow()
+	m := staleAntigravityModel(t, oldReadingAccount(now, true, false))
+	next, _ := m.Update(usageTickMsg(now))
+	m = next.(Model)
+	next, _ = m.Update(keyRune('r'))
+	m = next.(Model)
+	if !m.refreshing["antigravity"] || strings.Contains(m.View(), "24h ago") {
+		t.Fatalf("refresh during a background fetch should show loading:\n%s", m.View())
+	}
+}
+
+func TestSwitchToCheckRowKeepsOldReadingWhileRefreshing(t *testing.T) {
+	now := fixedNow()
+	m := staleAntigravityModel(t, oldReadingAccount(now, false, true))
+	next, _ := m.Update(actionDoneMsg{ok: true, text: "Saved", selectKey: "antigravity", now: now})
+	m = next.(Model)
+	if !strings.Contains(m.View(), "24h ago") {
+		t.Fatalf("an account only a switch can read keeps its old reading:\n%s", m.View())
+	}
+}
+
+func TestCodexSwitchStartsUsageRefresh(t *testing.T) {
+	env, _ := setupTestEnv(t, roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, fmt.Errorf("offline")
+	}))
+	writeCodexSlot(t, env, "acct-1", "alpha@example.com", "plus", "Work", true)
+	writeCodexSlot(t, env, "acct-2", "beta@example.com", "plus", "Personal", true)
+	m := NewModel(env)
+	next, _ := m.Update(usageLoadedMsg{now: env.Now()})
+	m = next.(Model)
+	if m.loading {
+		t.Fatal("expected initial loading to end")
+	}
+	next, cmd := m.Update(switchDoneMsg{ok: true, providerKey: "codex", email: "alpha@example.com", now: env.Now()})
+	m = next.(Model)
+	if cmd == nil || !m.loading || !m.refreshing["codex"] {
+		t.Fatalf("expected switch to start a usage refresh: loading=%v refreshing=%v", m.loading, m.refreshing)
+	}
+}
