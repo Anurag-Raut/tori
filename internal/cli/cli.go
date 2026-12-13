@@ -32,7 +32,7 @@ const usageText = `usage: tori [command] [args]
   tori help | --version
 
 Per tool: list, status, add [alias], switch <ref>, remove <ref> [--yes], alias <ref> <name|--unset>
-Antigravity: install, login [name], logout, cleanup — see tori g help
+Antigravity: install, login [name], logout, cleanup, billing — see tori g help
   Targets: --agy, --t3, --t3=<instance>, --target <name> (default: last choice, else all installed)`
 
 // IO configures streams and TTY state for CLI execution.
@@ -440,6 +440,26 @@ func runProvider(env *provider.Env, p provider.Provider, argv []string, ioCfg IO
 	}
 	sub, rest := argv[0], argv[1:]
 
+	if p.Key() == "antigravity" && sub == "billing" {
+		if len(rest) != 1 {
+			return errors.New("usage: tori agy billing status|subscription|api")
+		}
+		mode, err := provider.AgyBilling(env, rest[0])
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(ioCfg.Stdout, "agy billing:", mode)
+		if mode == "api" {
+			fmt.Fprintln(ioCfg.Stdout, "Separate API billing. Check usage in Google AI Studio.")
+			if strings.TrimSpace(env.Getenv("GEMINI_API_KEY")) == "" {
+				fmt.Fprintln(ioCfg.Stdout, "GEMINI_API_KEY is missing in this environment.")
+			}
+		}
+		if rest[0] != "status" {
+			fmt.Fprintln(ioCfg.Stdout, "Restart agy to apply.")
+		}
+		return nil
+	}
 	if _, ok := p.(provider.TargetedProvider); ok && (sub == "target" || sub == "targets") {
 		return cmdTarget(env, p, rest, ioCfg)
 	}
@@ -652,6 +672,7 @@ func signInHelp(p provider.SignInProvider) string {
   list | status        saved accounts / where the current one is live
   remove <ref>         forget a saved account (--yes skips the question)
   alias <ref> <name>   set a short name (--unset clears)
+  billing status|subscription|api   select agy billing (API requires GEMINI_API_KEY)
   cleanup              delete tokens saved by older versions (asks first)
   target               list, add or remove where logins live (tori %[1]s target help)
 

@@ -27,6 +27,7 @@ const (
 	dialogAccount
 	dialogCleanup
 	dialogRemove
+	dialogBilling
 	dialogMetersOn
 	dialogHelp
 	dialogSignIn
@@ -192,6 +193,8 @@ func (m Model) dialogChoices() []dialogChoice {
 			{id: "cancel", label: "Cancel"},
 		}
 
+	case dialogBilling:
+		return []dialogChoice{{id: "subscription", label: "Google subscription"}, {id: "api", label: "Gemini API key"}, {id: "cancel", label: "Cancel"}}
 	case dialogMetersOn:
 		// Turn on is default (index 0).
 		return []dialogChoice{
@@ -479,6 +482,15 @@ func (m Model) buildDialog() (string, []dialogHit, dialogRect) {
 		renderChoices(m.dialogChoices())
 		hintLine = renderHint(m.glyphs.keyEnter, "choose", "esc", "cancel")
 
+	case dialogBilling:
+		lines = append(lines, m.theme.dialogTitle.Render("agy CLI billing · "+m.agyBilling), "")
+		addWrapped("Applies to all default agy CLI sessions after restart. API usage is billed separately and tracked in Google AI Studio.", m.theme.dim)
+		if m.env.Getenv("GEMINI_API_KEY") == "" {
+			addWrapped("Export GEMINI_API_KEY and reopen Tori to add the API row.", m.theme.warn)
+		}
+		lines = append(lines, "")
+		renderChoices(m.dialogChoices())
+		hintLine = renderHint(m.glyphs.keyEnter, "choose", "esc", "cancel")
 	case dialogMetersOn:
 		toolName := ""
 		toolKey := ""

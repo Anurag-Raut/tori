@@ -32,6 +32,11 @@ var agyUsageEnvDrop = []string{"GEMINI_API_KEY", "GOOGLE_API_KEY", "GEMINI_HOME"
 func (g *Antigravity) agyUsage(env *Env, slot store.Slot) ([]Window, error) {
 	agyRunMu.Lock()
 	defer agyRunMu.Unlock()
+	if mode, err := AgyBilling(env, "status"); err != nil {
+		return nil, err
+	} else if mode == "api" {
+		return nil, &UsageError{Text: "API usage is available in Google AI Studio"}
+	}
 	// agy reports on whoever is signed in, so the login must match this slot's
 	// own fingerprint; an old slot without one can't be told apart.
 	tok, ok := g.liveAgyForSlot(env, slot, false)

@@ -550,3 +550,35 @@ func TestTargetFlagNeedsName(t *testing.T) {
 		t.Errorf("rc=%d stderr=%q", rc, errOut)
 	}
 }
+
+// TestAgyBilling exercises both directions without a live login or API key.
+func TestAgyBilling(t *testing.T) {
+	env, vars := setupCLIEnv(t, nil)
+	path := filepath.Join(env.Home, ".gemini", "antigravity-cli", "settings.json")
+	if rc, _, _ := runCmd(env, "", false, "agy", "billing", "api"); rc == 0 {
+		t.Fatal("accepted missing key")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("unexpected settings file: %v", err)
+	}
+	vars["GEMINI_API_KEY"] = "test-only-value"
+	if err := store.WriteBytesAtomic(path, []byte(`{"other":9007199254740993}`), 0600, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"api", "subscription"} {
+		if rc, out, stderr := runCmd(env, "", false, "agy", "billing", mode); rc != 0 || strings.Contains(out+stderr, vars["GEMINI_API_KEY"]) {
+			t.Fatalf("failed to safely select %s", mode)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var settings map[string]json.RawMessage
+		if json.Unmarshal(data, &settings) != nil || string(settings["other"]) != "9007199254740993" || strings.Contains(string(data), vars["GEMINI_API_KEY"]) {
+			t.Fatal("unexpected settings")
+		}
+		if mode == "api" && string(settings["modelProvider"]) != `"gemini"` || mode == "subscription" && settings["modelProvider"] != nil {
+			t.Fatalf("incorrect provider for %s", mode)
+		}
+	}
+}

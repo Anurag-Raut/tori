@@ -69,7 +69,7 @@ func TestCompleteCommandTree(t *testing.T) {
 
 	top := []string{"list", "status", "usage", "switch", "completion", "help", "version", "c", "claude", "x", "codex", "g", "antigravity", "agy"}
 	plain := []string{"list", "status", "add", "switch", "remove", "alias", "help"}
-	signIn := append(slices.Clone(plain), "install", "login", "logout", "cleanup", "target")
+	signIn := append(slices.Clone(plain), "install", "login", "logout", "cleanup", "billing", "target")
 	list := []string{"--no-usage", "--refresh", "--json"}
 	targets := []string{"--agy", "--t3", "--t3=", "--target"}
 	targetsYes := append(slices.Clone(targets), "--yes")

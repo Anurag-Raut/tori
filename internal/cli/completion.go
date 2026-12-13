@@ -99,6 +99,7 @@ var (
 		{name: "login", desc: "sign in and save the login", targetFlags: targetYesFlags, signInOnly: true},
 		{name: "logout", desc: "sign out", targetFlags: targetFlags, signInOnly: true},
 		{name: "cleanup", desc: "delete old token files", flags: []candidate{yesFlag}, signInOnly: true},
+		{name: "billing", desc: "choose agy billing", signInOnly: true},
 		{name: "target", desc: "manage where logins live", targetedOnly: true},
 	}
 
@@ -496,6 +497,9 @@ func providerCompletions(env *provider.Env, p provider.Provider, pos []string) (
 	for _, c := range providerCommands {
 		if c.name != name || !has(c) {
 			continue
+		}
+		if name == "billing" && after == 0 {
+			return []candidate{{"status", "show agy billing"}, {"subscription", "use Google sign-in"}, {"api", "use GEMINI_API_KEY"}}, nil
 		}
 		if name == "target" {
 			return targetCompletions(env, pos[1:])

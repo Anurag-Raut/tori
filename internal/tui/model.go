@@ -26,6 +26,7 @@ var (
 )
 
 type rowID struct {
+	billing     string
 	providerKey string
 	slotNum     int
 	email       string
@@ -33,6 +34,9 @@ type rowID struct {
 }
 
 func idForRow(r flatRow) rowID {
+	if r.billing != "" {
+		return rowID{providerKey: r.provider.Key(), billing: r.billing}
+	}
 	if r.account == nil {
 		return rowID{providerKey: r.provider.Key(), placeholder: true}
 	}
@@ -44,6 +48,7 @@ func idForRow(r flatRow) rowID {
 }
 
 type flatRow struct {
+	billing  string
 	provider provider.Provider
 	account  *provider.AccountEntry // nil for empty or errored tool placeholder
 	loadErr  bool
@@ -117,11 +122,12 @@ type clearHeaderMsg struct{ seq int }
 
 // Model is the root Bubble Tea model for the redesigned Tori TUI.
 type Model struct {
-	env       *provider.Env
-	providers []provider.Provider
-	data      map[string][]provider.AccountEntry
-	errors    map[string]string
-	usageOn   map[string]bool
+	agyBilling string
+	env        *provider.Env
+	providers  []provider.Provider
+	data       map[string][]provider.AccountEntry
+	errors     map[string]string
+	usageOn    map[string]bool
 
 	selectedID rowID
 	hoverID    *rowID
@@ -276,6 +282,14 @@ func (m *Model) currentNow() time.Time {
 func (m *Model) loadLocalData() {
 	for _, p := range m.providers {
 		m.usageOn[p.Key()] = m.env.IsUsageEnabled(p.Key())
+		if p.Key() == "antigravity" {
+			mode, err := provider.AgyBilling(m.env, "status")
+			if err != nil {
+				m.agyBilling = "unknown"
+			} else {
+				m.agyBilling = mode
+			}
+		}
 		if sp, ok := p.(provider.SignInProvider); ok {
 			m.legacy[p.Key()] = sp.LegacyTokenFiles(m.env)
 		}
@@ -301,6 +315,9 @@ func (m Model) shownProviders() []provider.Provider {
 func (m Model) rows() []flatRow {
 	var out []flatRow
 	for _, p := range m.shownProviders() {
+		if p.Key() == "antigravity" && (m.agyBilling == "api" || m.agyBilling == "unknown" || (m.env != nil && m.env.Getenv("GEMINI_API_KEY") != "")) {
+			out = append(out, flatRow{provider: p, billing: "subscription"}, flatRow{provider: p, billing: "api"})
+		}
 		if m.errors[p.Key()] != "" {
 			out = append(out, flatRow{provider: p, account: nil, loadErr: true})
 			continue
@@ -321,6 +338,13 @@ func (m Model) rows() []flatRow {
 func (m Model) selectedIndex(rows []flatRow) int {
 	if len(rows) == 0 {
 		return -1
+	}
+	if m.selectedID.billing != "" {
+		for i, r := range rows {
+			if r.billing == m.selectedID.billing {
+				return i
+			}
+		}
 	}
 	// 1. Exact (provider, email) match for accounts.
 	if !m.selectedID.placeholder && m.selectedID.email != "" {
@@ -933,6 +957,8 @@ func (m Model) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case key.Matches(msg, m.keys.Quit):
 		return m, tea.Quit
 
+	case msg.String() == "B" && cur >= 0 && rows[cur].provider.Key() == "antigravity":
+		return m.openBilling("")
 	case key.Matches(msg, m.keys.Help):
 		m.dlg.close()
 		m.dlg.kind = dialogHelp
@@ -1039,7 +1065,26 @@ func (m Model) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// Read the current setting again before asking the user to confirm a billing choice.
+func (m Model) openBilling(choice string) (Model, tea.Cmd) {
+	mode, err := provider.AgyBilling(m.env, "status")
+	if err != nil {
+		cmd := m.setHeaderMsg(msgError, err.Error())
+		return m, cmd
+	}
+	m.agyBilling = mode
+	m.dlg.close()
+	m.dlg.kind = dialogBilling
+	if choice == "api" || (choice == "" && mode == "api") {
+		m.dlg.cursor = 1
+	}
+	return m, nil
+}
+
 func (m Model) activateRow(row flatRow) (Model, tea.Cmd) {
+	if row.billing != "" {
+		return m.openBilling(row.billing)
+	}
 	if row.loadErr {
 		m.loadLocalData()
 		m.reconcileSelection()
@@ -1313,6 +1358,18 @@ func (m Model) executeDialogChoice(id string) (tea.Model, tea.Cmd) {
 			return m, removeAndClearCmd(m.env, p, acct.Number, acct.Email)
 		}
 
+	case dialogBilling:
+		m.dlg.close()
+		mode, err := provider.AgyBilling(m.env, id)
+		if err != nil {
+			cmd := m.setHeaderMsg(msgError, err.Error())
+			return m, cmd
+		}
+		m.agyBilling = mode
+		m.reconcileSelection()
+		m.syncViewport()
+		cmd := m.setHeaderMsg(msgSuccess, "agy billing: "+mode+". Restart agy to apply.")
+		return m, cmd
 	case dialogMetersOn:
 		if id == "enable" && m.dlg.provider != nil {
 			p := m.dlg.provider
@@ -1483,6 +1540,23 @@ func (m *Model) syncViewport() {
 
 		lines = append(lines, renderToolHeader(p, metersOn, m.layout, m.theme))
 
+		// Billing belongs to the CLI, independently of saved login slots.
+		for rowCursor < len(rows) && rows[rowCursor].provider.Key() == p.Key() && rows[rowCursor].billing != "" {
+			row := rows[rowCursor]
+			rs := m.rowStylesFor(rowCursor == selIdx, m.hoverID != nil && *m.hoverID == idForRow(row))
+			label := "agy billing - Google subscription"
+			if row.billing == "api" {
+				label = "agy billing - Gemini API key (separate charges)"
+			}
+			mark := " "
+			if m.agyBilling == row.billing {
+				mark = m.glyphs.dot
+			}
+			lineToRow[len(lines)] = rowCursor
+			rowRanges[rowCursor] = lineRange{start: len(lines), end: len(lines)}
+			lines = append(lines, rs.dim.Render(fitCell(" "+mark+" "+label, m.layout.contentW, false)))
+			rowCursor++
+		}
 		if hasErr {
 			selected := rowCursor == selIdx
 			hovered := !selected && m.hoverID != nil && *m.hoverID == idForRow(rows[rowCursor])
@@ -1682,6 +1756,9 @@ func (m Model) adjustFooterHints(hints []footerHint) []footerHint {
 	rows := m.rows()
 	if i := m.selectedIndex(rows); i >= 0 {
 		row := rows[i]
+		if row.provider.Key() == "antigravity" && !row.loadErr {
+			hints = append([]footerHint{{"B", "billing", "B"}}, hints...)
+		}
 		if _, signsIn := row.provider.(provider.SignInProvider); signsIn && row.account != nil && row.account.Active {
 			for j := range hints {
 				if hints[j].action == "enter" {
