@@ -381,6 +381,10 @@ func (g *Antigravity) Activate(env *Env, slot store.Slot, accts []store.Slot, _ 
 					return out, err
 				}
 				out = append(out, fmt.Sprintf("%s already uses this login.", t.Short))
+				if t.ID == TargetAgy {
+					out = append(out, restartNote(t))
+					g.warnIfRunning(env, t)
+				}
 				continue
 			}
 		}

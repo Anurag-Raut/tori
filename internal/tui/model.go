@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -1027,7 +1028,7 @@ func (m Model) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		r := rows[cur]
 		if r.launcherKey {
 			if !m.env.HasAPIKey(r.provider.Key()) {
-				cmd := m.setHeaderMsg(msgInfo, "No saved key. Unset GEMINI_API_KEY in your shell.")
+				cmd := m.setHeaderMsg(msgInfo, "No saved key to remove. Press Enter to manage API mode.")
 				return m, cmd
 			}
 			m.dlg.close()
@@ -1035,12 +1036,7 @@ func (m Model) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.dlg.provider = r.provider
 			return m, nil
 		}
-		for _, a := range m.data[r.provider.Key()] {
-			if a.Number == r.account.Number {
-				return m.openRemoveDialog(r.provider, a), nil
-			}
-		}
-		return m, nil
+		return m.openRemoveDialog(r.provider, *r.account), nil
 
 	case key.Matches(msg, m.keys.Meters):
 		if n == 0 || cur < 0 {
@@ -1162,7 +1158,15 @@ func (m Model) activateRow(row flatRow) (Model, tea.Cmd) {
 		num := row.account.Number
 		email := row.account.Email
 		return m.withTargets(sp, "Switch Antigravity to "+email, func(m Model, ids []string) (Model, tea.Cmd) {
-			return m.startAuthFlow(sp, fmt.Sprintf("Switched to %s", email), func(env *provider.Env) error {
+			notice := "Switched to " + email
+			if k := m.apiRows[sp.Key()]; k != nil && k.Active {
+				if len(ids) > 0 && !slices.Contains(ids, provider.TargetAgy) {
+					notice += " on selected targets. agy still uses the API key."
+				} else {
+					notice += ". Restart agy."
+				}
+			}
+			return m.startAuthFlow(sp, notice, func(env *provider.Env) error {
 				env.Targets = ids
 				_, err := provider.Switch(env, sp, fmt.Sprintf("%d", num))
 				return err
@@ -1170,6 +1174,9 @@ func (m Model) activateRow(row flatRow) (Model, tea.Cmd) {
 		})
 	}
 
+	if k := m.apiRows[row.provider.Key()]; k != nil && k.Active {
+		return m, switchCmd(m.env, row.provider, row.account.Number, row.account.Email)
+	}
 	// Optimistic update: move active dot immediately; switchDoneMsg reconciles or rolls back.
 	accts := m.data[row.provider.Key()]
 	updated := make([]provider.AccountEntry, len(accts))
@@ -1424,10 +1431,11 @@ func (m Model) executeDialogChoice(id string) (tea.Model, tea.Cmd) {
 	case dialogAPIKey, dialogRemoveAPIKey, dialogManageKey:
 		p := m.dlg.provider
 		var err error
+		var slot int
 		notice := "API key saved. Select its row to use it."
 		switch id {
 		case "save-key":
-			err = m.env.SaveAPIKey(p, m.dlg.keyInput.Value())
+			slot, err = m.env.SaveAPIKey(p, m.dlg.keyInput.Value())
 		case "remove":
 			err = m.env.RemoveAPIKey(p.Key())
 			notice = "Saved API key removed"
@@ -1443,17 +1451,16 @@ func (m Model) executeDialogChoice(id string) (tea.Model, tea.Cmd) {
 		m.loadLocalData()
 		if id == "save-key" {
 			m.selectedID = rowID{providerKey: p.Key(), launcherKey: true}
-			if p.Key() == "codex" {
-				for _, a := range m.data[p.Key()] {
-					if isAPIKey(a) {
-						m.selectedID = rowID{providerKey: p.Key(), slotNum: a.Number, email: a.Email}
-					}
-				}
+			if slot > 0 {
+				m.selectedID = rowID{providerKey: p.Key(), slotNum: slot}
 			}
 		}
 		m.reconcileSelection()
 		m.syncViewport()
 		cmd := m.setHeaderMsg(msgSuccess, notice)
+		if id != "save-key" && p.Key() == "antigravity" && m.usageOn[p.Key()] && !m.env.DisableNetwork {
+			return m, tea.Batch(append(m.startRefresh(p.Key(), true), cmd)...)
+		}
 		return m, cmd
 	case dialogMetersOn:
 		if id == "enable" && m.dlg.provider != nil {

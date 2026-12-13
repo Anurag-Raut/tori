@@ -510,6 +510,7 @@ func (m Model) buildDialog() (string, []dialogHit, dialogRect) {
 	case dialogRemoveAPIKey:
 		lines = append(lines, m.theme.dialogTitle.Render("Remove "+apiLabels[m.dlg.provider.Key()]+"?"), "")
 		addWrapped("This disables API mode and deletes only the local copy. The provider key remains valid.", m.theme.dim)
+		lines = append(lines, "")
 		renderChoices(m.dialogChoices())
 		hintLine = renderHint(m.glyphs.keyEnter, "choose", "esc", "cancel")
 	case dialogManageKey:
@@ -520,6 +521,7 @@ func (m Model) buildDialog() (string, []dialogHit, dialogRect) {
 			launch = "tori agy run"
 		}
 		addWrapped("Selected for "+launch+". API usage may incur charges.", m.theme.dim)
+		lines = append(lines, "")
 		renderChoices(m.dialogChoices())
 		hintLine = renderHint(m.glyphs.keyEnter, "choose", "esc", "cancel")
 	case dialogMetersOn:

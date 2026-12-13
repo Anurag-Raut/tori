@@ -529,18 +529,19 @@ func (x *Codex) Add(env *Env, args []string) ([]string, error) {
 		}
 		return nil, Fail("not logged in to Codex. Run `codex login`, then try again.")
 	}
-	return x.saveAccount(env, live, args)
+	_, out, err := x.saveAccount(env, live, args)
+	return out, err
 }
 
 // saveAccount updates an existing identity or appends a new encrypted slot.
-func (x *Codex) saveAccount(env *Env, live map[string]any, args []string) ([]string, error) {
+func (x *Codex) saveAccount(env *Env, live map[string]any, args []string) (int, []string, error) {
 	acct, email, plan := x.identity(live)
 	if acct == "" {
-		return nil, Fail("could not identify the signed-in account (no account_id).")
+		return 0, nil, Fail("could not identify the signed-in account (no account_id).")
 	}
 	accts, err := x.Slots(env)
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	if n := x.matchSlot(accts, live); n != nil {
 		for _, s := range accts {
@@ -556,10 +557,10 @@ func (x *Codex) saveAccount(env *Env, live map[string]any, args []string) ([]str
 					s.Meta.Alias = args[0]
 				}
 				if err := x.saveSlot(env, s.Dir, live, &s.Meta); err != nil {
-					return nil, err
+					return 0, nil, err
 				}
 				ClearUsageCooldown(s.Dir)
-				return []string{fmt.Sprintf("Updated slot %d: %s", s.Number, x.Label(s.Number, s.Meta))}, nil
+				return s.Number, []string{fmt.Sprintf("Updated slot %d: %s", s.Number, x.Label(s.Number, s.Meta))}, nil
 			}
 		}
 	}
@@ -575,9 +576,9 @@ func (x *Codex) saveAccount(env *Env, live map[string]any, args []string) ([]str
 	}
 	dir := store.SlotDir(env.Root, x.Key(), n)
 	if err := x.saveSlot(env, dir, live, &meta); err != nil {
-		return nil, err
+		return 0, nil, err
 	}
-	return []string{fmt.Sprintf("Added slot %d: %s", n, x.Label(n, meta))}, nil
+	return n, []string{fmt.Sprintf("Added slot %d: %s", n, x.Label(n, meta))}, nil
 }
 
 func (x *Codex) Activate(env *Env, slot store.Slot, accts []store.Slot, cur *int) ([]string, error) {

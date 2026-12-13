@@ -1146,3 +1146,17 @@ func TestAPIKeyRows(t *testing.T) {
 		})
 	}
 }
+
+// Re-pasting a known Codex key must select its own slot, even if other keys exist.
+func TestCodexKeyResaveSelection(t *testing.T) {
+	env, _ := setupTestEnv(t, nil)
+	m := NewModel(env)
+	for _, value := range []string{"first-fixture", "second-fixture", "first-fixture"} {
+		m, _ = m.openKeyInput(&provider.Codex{})
+		m, _ = press(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(value), Paste: true})
+		m, _ = press(t, m, keyType(tea.KeyEnter))
+	}
+	if len(m.data["codex"]) != 2 || m.selectedID.slotNum != 1 {
+		t.Fatal("expected first key selected and no duplicate")
+	}
+}

@@ -66,24 +66,24 @@ func WithLauncherKey(accounts []AccountEntry, key *AccountEntry) []AccountEntry 
 }
 
 // SaveAPIKey stores a pasted key without changing the current login. Codex
-// already supports encrypted API slots, so it uses its normal account store.
-func (e *Env) SaveAPIKey(p Provider, value string) error {
+// already supports encrypted API slots, so it uses its normal account store. Returns the slot number or zero for launcher keys.
+func (e *Env) SaveAPIKey(p Provider, value string) (int, error) {
 	value = strings.TrimSpace(value)
 	if len(value) > 8192 {
-		return errors.New("API key too long")
+		return 0, errors.New("API key too long")
 	}
 	if value == "" || strings.IndexFunc(value, func(r rune) bool { return r < 33 || r > 126 }) >= 0 {
-		return errors.New("paste a single API key without spaces")
+		return 0, errors.New("paste a single API key without spaces")
 	}
 	if x, ok := p.(*Codex); ok {
-		_, err := x.saveAccount(e, map[string]any{"auth_mode": "apikey", "OPENAI_API_KEY": value}, nil)
-		return err
+		n, _, err := x.saveAccount(e, map[string]any{"auth_mode": "apikey", "OPENAI_API_KEY": value}, nil)
+		return n, err
 	}
 	if p.Key() != "claude" && p.Key() != "antigravity" {
-		return errors.New("unsupported API key provider")
+		return 0, errors.New("unsupported API key provider")
 	}
 	name := keyName(p.Key())
-	return e.writeSecret(filepath.Join(e.Root, name), name, []byte(value))
+	return 0, e.writeSecret(filepath.Join(e.Root, name), name, []byte(value))
 }
 
 func (e *Env) ClaudeAPIActive() bool {
@@ -128,7 +128,8 @@ func (e *Env) RemoveAPIKey(tool string) error {
 func RunCLI(env *Env, p Provider, args []string) error {
 	tool := p.Key()
 	bin := tool
-	variable := ""
+	var variable string
+	useShellGemini := false
 	if g, ok := p.(*Antigravity); ok {
 		var found bool
 		bin, found = g.binary(env)
@@ -141,35 +142,55 @@ func RunCLI(env *Env, p Provider, args []string) error {
 		}
 		if mode == "api" {
 			if env.HasAPIKey(tool) {
-				if env.Getenv("GOOGLE_GEMINI_BASE_URL") != "" {
-					return errors.New("unset GOOGLE_GEMINI_BASE_URL before using the saved key")
-				}
 				variable = "GEMINI_API_KEY"
-			} else if strings.TrimSpace(env.Getenv("GEMINI_API_KEY")) == "" {
-				return errors.New("add a Gemini API key first")
+			} else {
+				useShellGemini = true
 			}
 		}
 	} else if tool == "claude" && env.ClaudeAPIActive() {
-		for _, name := range []string{"ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"} {
-			if env.Getenv(name) != "" {
-				return fmt.Errorf("unset %s before using the saved Anthropic key", name)
-			}
-		}
 		variable = "ANTHROPIC_API_KEY"
 	}
 	cmd := exec.Command(bin, args...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = env.Stdin, env.Stdout, env.Stderr
 	cmd.Env = []string{}
+	shellKeyPresent := false
 	for _, item := range env.procEnviron() {
-		name, _, _ := strings.Cut(item, "=")
-		if (tool == "claude" && strings.EqualFold(name, "ANTHROPIC_API_KEY")) || (variable != "" && strings.EqualFold(name, variable)) {
-			continue
+		name, value, _ := strings.Cut(item, "=")
+		switch strings.ToUpper(name) {
+		case "ANTHROPIC_API_KEY":
+			if tool == "claude" {
+				continue
+			}
+		case "OPENAI_API_KEY":
+			if tool == "codex" {
+				continue
+			}
+		case "GEMINI_API_KEY":
+			if tool == "antigravity" {
+				if !useShellGemini {
+					continue
+				}
+				shellKeyPresent = strings.TrimSpace(value) != ""
+			}
+		case "GOOGLE_GEMINI_BASE_URL":
+			if variable == "GEMINI_API_KEY" && value != "" {
+				return errors.New("unset GOOGLE_GEMINI_BASE_URL before using the saved key")
+			}
+		case "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY":
+			if variable == "ANTHROPIC_API_KEY" && value != "" {
+				return fmt.Errorf("unset %s before using the saved Anthropic key", name)
+			}
 		}
 		cmd.Env = append(cmd.Env, item)
+	}
+	if useShellGemini && !shellKeyPresent {
+		return errors.New("add a Gemini API key first")
 	}
 	if variable != "" {
 		name := keyName(tool)
 		sealed, err := os.ReadFile(filepath.Join(env.Root, name))
+		if errors.Is(err, os.ErrNotExist) {
+			return errors.New("saved API key missing, add it again in Tori")
+		}
 		if err != nil {
 			return err
 		}
@@ -179,8 +200,5 @@ func RunCLI(env *Env, p Provider, args []string) error {
 		}
 		cmd.Env = append(cmd.Env, variable+"="+string(key))
 	}
-	if env.RunCommand == nil {
-		return errors.New("cannot launch CLI here")
-	}
-	return env.RunCommand(cmd)
+	return env.runInteractive(cmd)
 }

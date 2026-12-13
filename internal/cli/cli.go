@@ -481,7 +481,7 @@ func runProvider(env *provider.Env, p provider.Provider, argv []string, ioCfg IO
 		if len(raw) > 8192 {
 			return errors.New("API key too long")
 		}
-		if err := env.SaveAPIKey(p, string(raw)); err != nil {
+		if _, err := env.SaveAPIKey(p, string(raw)); err != nil {
 			return err
 		}
 		fmt.Fprintln(ioCfg.Stdout, "API key saved. Select its row in tori to use it.")

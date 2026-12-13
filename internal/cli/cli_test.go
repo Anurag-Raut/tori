@@ -594,6 +594,9 @@ func TestAPIKeyCommands(t *testing.T) {
 				t.Fatal(err)
 			}
 			const secret = "test-key-never-print"
+			if rc, out, stderr := runCmd(env, "", false, tool, "add", "--api-key="+secret); rc == 0 || strings.Contains(out+stderr, secret) {
+				t.Fatal("inline key must be rejected without echoing it")
+			}
 			for _, args := range [][]string{{tool, "add", "--api-key"}, {tool, "list", "--json"}, {tool, "switch", "1"}} {
 				rc, out, stderr := runCmd(env, secret+"\n", false, args...)
 				if rc != 0 || strings.Contains(out+stderr, secret) {
@@ -611,7 +614,9 @@ func TestAPIKeyCommands(t *testing.T) {
 			if rc != 0 || json.Unmarshal([]byte(out), &result) != nil || len(result.Accounts) != 1 || !result.Accounts[0].Active {
 				t.Fatal("key row not active")
 			}
-			env.ProcEnviron = func() []string { return []string{"PATH=/usr/bin"} }
+			env.ProcEnviron = func() []string {
+				return []string{"PATH=/usr/bin", "ANTHROPIC_API_KEY=from-shell", "OPENAI_API_KEY=from-shell", "GEMINI_API_KEY=from-shell"}
+			}
 			called := false
 			env.RunCommand = func(cmd *exec.Cmd) error {
 				called = true
@@ -621,6 +626,9 @@ func TestAPIKeyCommands(t *testing.T) {
 				want := map[string]string{"claude": "ANTHROPIC_API_KEY", "agy": "GEMINI_API_KEY"}[tool]
 				found := false
 				for _, entry := range cmd.Env {
+					if entry == map[string]string{"claude": "ANTHROPIC_API_KEY", "agy": "GEMINI_API_KEY", "codex": "OPENAI_API_KEY"}[tool]+"=from-shell" {
+						t.Fatal("inherited key can shadow the selected key")
+					}
 					if strings.Contains(entry, secret) {
 						if found || want == "" || entry != want+"="+secret {
 							t.Fatal("key in unexpected environment variable")
