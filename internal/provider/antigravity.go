@@ -407,6 +407,10 @@ func (g *Antigravity) DeleteLegacyTokens(env *Env) (int, error) {
 
 func (g *Antigravity) UsageCtx(_ *Env) any { return nil }
 func (g *Antigravity) Preload(_ *Env, _ store.Slot, cache UsageCache) UsageCache {
+	if cache.LastError == "API usage is available in Google AI Studio" {
+		cache.LastError = ""
+		cache.CooldownUntil = 0
+	}
 	return cache
 }
 

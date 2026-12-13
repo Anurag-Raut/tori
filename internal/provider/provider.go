@@ -28,6 +28,7 @@ import (
 
 // ErrPerm indicates an active account's token expired and the official app must refresh it.
 var ErrPerm = errors.New("permission/expired active login")
+var errSkipUsage = errors.New("skip usage")
 
 // UserError represents a user-facing error formatted as "tori: <msg>".
 type UserError struct {
@@ -808,7 +809,7 @@ func UsageForSlot(env *Env, p Provider, slot store.Slot, active bool, ctx any, n
 		if err == nil {
 			cache = UsageCache{Windows: wins, FetchedAt: now}
 			_ = store.WriteJSONAtomic(usagePath, cache, 0o600, false)
-		} else {
+		} else if !errors.Is(err, errSkipUsage) {
 			rawErr := "offline"
 			var he *HTTPError
 			var ue *UsageError

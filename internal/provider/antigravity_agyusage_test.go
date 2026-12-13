@@ -152,3 +152,28 @@ func TestAntigravityAgyUsageDroppedAfterAccountChange(t *testing.T) {
 		t.Fatalf("err = %v, want another account", err)
 	}
 }
+
+func TestAntigravityAgyUsageSkippedInAPIMode(t *testing.T) {
+	f, _ := expiredAgyFixture(t)
+	g := &Antigravity{}
+	if _, err := f.env.SaveAPIKey(g, "fixture-gemini-key"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.env.SetAPIActive("antigravity", true); err != nil {
+		t.Fatal(err)
+	}
+	slots, err := g.Slots(f.env)
+	if err != nil || len(slots) != 1 {
+		t.Fatalf("slots %v err=%v", slots, err)
+	}
+	if _, err := g.Fetch(f.env, slots[0], false, nil); !errors.Is(err, errSkipUsage) {
+		t.Fatalf("err = %v, want errSkipUsage", err)
+	}
+	cleaned := g.Preload(f.env, slots[0], UsageCache{
+		LastError:     "API usage is available in Google AI Studio",
+		CooldownUntil: 9999999999,
+	})
+	if cleaned.LastError != "" || cleaned.CooldownUntil != 0 {
+		t.Fatalf("expected stale API error cleared, got %+v", cleaned)
+	}
+}
