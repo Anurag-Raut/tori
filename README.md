@@ -80,7 +80,7 @@ Run `tori` and press `a` for the guided add flow. The picker is the main interfa
 
 ### API keys
 
-Press `a`, choose a tool, and pick its API key option. Paste into the masked field and press Enter to save. Select the new row to use it, or select a subscription account to switch back. API usage may incur charges.
+Press `a`, choose a tool, and pick its API key option. Paste into the masked field (press `Tab` to set an optional alias) and press Enter to save. Select the new row to use it, or select a subscription account to switch back. API usage may incur charges.
 
 | Tool | Hidden CLI prompt | Launch after selecting a row |
 |---|---|---|
@@ -123,7 +123,7 @@ Gemini CLI, the Antigravity IDE and Antigravity Desktop 1.x are not supported.
 
 Everything is available in the picker:
 
-- **Add:** press `a`, choose Antigravity, name the account, and sign in with Google, or choose to save the login that is already live.
+- **Add:** press `a`, choose Antigravity, name the account, and sign in with Google, save the login that is already live, or add a Gemini API key.
 - **Install:** if no Antigravity is found, Tori offers to install `agy` with Google's official installer, then carries on. For T3 Code, install Antigravity in T3 Code's settings instead.
 - **Switch:** select an account and press `Enter`. With more than one target, a checklist asks where to switch (`Space` toggles, `Enter` starts, `Esc` cancels). Tori remembers your last choice.
 - **Sign in again or sign out:** press `Enter` on the account marked signed in. Sign-out shows the same checklist.
@@ -161,7 +161,7 @@ tori g login work --t3    # pick targets: --agy, --t3 (all T3 Code instances), -
   ```
 
   `--bin <path>` picks the agy used for a first sign-in. `tori g target help` lists every option.
-- **Quota comes from `agy usage`.** Tori runs Google's own `agy usage --json` for the account signed in to `agy` (every 5 minutes while the picker is open, or on `r`); `agy` renews its own login when needed. Tori never sends an Antigravity login anywhere itself. Other accounts keep their last reading, and a window whose reset time has passed shows as full; after 30 minutes their age shows in the warning color, and switching to one refreshes it. Turn meters off with `tori usage off g`.
+- **Quota comes from `agy usage`.** Tori runs Google's own `agy usage --json` for the account signed in to `agy` (every 5 minutes while the picker is open, or on `r`) and reads its subscription tier at most once a day via `agy acp`; `agy` renews its own login when needed. Tori never sends an Antigravity login anywhere itself. Other accounts keep their last reading, and a window whose reset time has passed shows as full; after 30 minutes their age shows in the warning color, and switching to one refreshes it. Turn meters off with `tori usage off g`.
 
 #### Upgrading from 0.3.0 or earlier
 
@@ -199,7 +199,7 @@ Run `tori` with no arguments to open the interactive picker. Mouse navigation is
 | `↑` `↓` / `j` `k` / scroll | Move selection |
 | `Enter` / double-click | Switch to the selected account (or add on an empty tool). On the signed-in Antigravity account: sign in again or sign out |
 | `Tab` | Jump to the next tool |
-| `a` | Add or update an account |
+| `a` | Add an account or API key |
 | `d` / `Delete` | Remove the selected account (with confirmation) |
 | `u` | Toggle usage meters for the selected tool |
 | `b` | Rotate Claude Code and Codex to their next account |
@@ -231,7 +231,7 @@ tori g remove 2          # forget a saved account (--yes skips prompt)
 tori c list --json       # machine-readable JSON output
 ```
 
-Every tool supports `list` (`ls`), `status`, `add [alias]`, `switch` (`sw`), `remove` (`rm`), `alias`, and `help`. Antigravity `add` needs a live login, `switch` needs an account (slot number, email, or alias), and it also has `install`, `login`, `logout`, and `cleanup`.
+Every tool supports `list` (`ls`), `status`, `add [alias]`, `add --api-key`, `switch` (`sw`), `run`, `remove` (`rm`), `alias`, and `help`. Antigravity `add` needs a live login, `switch` needs an account (slot number, email, or alias), and it also has `install`, `login`, `logout`, `billing`, and `cleanup`.
 
 ## Configuration & environment
 

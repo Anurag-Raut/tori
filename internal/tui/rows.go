@@ -61,6 +61,9 @@ func planBadge(plan string, maxW int, rs rowStyles, ellipsis string) string {
 	if plan == "" || maxW < 3 {
 		return ""
 	}
+	if w := lipgloss.Width(plan); w > maxW-2 && w <= maxW {
+		return rs.planStyle(plan).Render(plan)
+	}
 	return rs.planStyle(plan).Render(" " + ansi.Truncate(plan, maxW-2, ellipsis) + " ")
 }
 

@@ -230,6 +230,7 @@ func newTheme(ascii bool) theme {
 		"plus":       green,
 		"pro":        newShade("#1d438f", "#d3e0fb", "#bcd2ff", "#2d4a85"),
 		"max":        newShade("#52298f", "#e6d8fb", "#dcc8ff", "#503584"),
+		"ultra":      newShade("#52298f", "#e6d8fb", "#dcc8ff", "#503584"),
 		"team":       amber,
 		"business":   amber,
 		"enterprise": amber,

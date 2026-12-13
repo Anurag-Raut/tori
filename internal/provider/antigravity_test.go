@@ -682,7 +682,7 @@ func TestAntigravityQuotaOnlyForAccountSignedInToAgy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := [][]string{{f.bin, "usage", "--json"}}; !reflect.DeepEqual(f.ran, want) {
+	if want := [][]string{{f.bin, "usage", "--json"}, {f.bin, "acp"}}; !reflect.DeepEqual(f.ran, want) {
 		t.Fatalf("ran %v, want %v", f.ran, want)
 	}
 	if u := entries[0].Usage; u == nil || u.Error != nil || len(u.Windows) != 2 || u.Windows[1].Pct != 36.2 {
@@ -698,31 +698,38 @@ func TestAntigravityQuotaOnlyForAccountSignedInToAgy(t *testing.T) {
 		t.Fatalf("quota wrote to the keyring %d times", f.keyring.writes-writes)
 	}
 
-	// The reading is kept for 5 minutes, then read again.
+	usageRuns := func() int {
+		n := 0
+		for _, args := range f.ran {
+			if len(args) >= 2 && args[1] == "usage" {
+				n++
+			}
+		}
+		return n
+	}
 	f.clock = f.clock.Add(4 * time.Minute)
-	if _, _, err := Entries(f.env, g, true, false); err != nil || len(f.ran) != 1 {
-		t.Fatalf("read again within 5 minutes: ran=%d err=%v", len(f.ran), err)
+	if _, _, err := Entries(f.env, g, true, false); err != nil || usageRuns() != 1 {
+		t.Fatalf("read again within 5 minutes: ran=%d err=%v", usageRuns(), err)
 	}
 	f.clock = f.clock.Add(2 * time.Minute)
-	if _, _, err := Entries(f.env, g, true, false); err != nil || len(f.ran) != 2 {
-		t.Fatalf("not read again after 5 minutes: ran=%d err=%v", len(f.ran), err)
+	if _, _, err := Entries(f.env, g, true, false); err != nil || usageRuns() != 2 {
+		t.Fatalf("not read again after 5 minutes: ran=%d err=%v", usageRuns(), err)
 	}
 
-	// Switching to the other account reads it; the first keeps its reading.
 	if _, err := Switch(f.env, g, "personal"); err != nil {
 		t.Fatal(err)
 	}
 	entries, _, err = Entries(f.env, g, true, false)
-	if err != nil || len(f.ran) != 3 || entries[1].Usage == nil || entries[0].Usage == nil || len(entries[0].Usage.Windows) != 2 {
-		t.Fatalf("after switch: ran=%d entries=%+v err=%v", len(f.ran), entries, err)
+	if err != nil || usageRuns() != 3 || entries[1].Usage == nil || entries[0].Usage == nil || len(entries[0].Usage.Windows) != 2 {
+		t.Fatalf("after switch: ran=%d entries=%+v err=%v", usageRuns(), entries, err)
 	}
 
-	// Meters off: agy never runs.
+	beforeOff := len(f.ran)
 	if err := config.SetUsage(f.env.Root, []string{"antigravity"}, false); err != nil {
 		t.Fatal(err)
 	}
 	f.clock = f.clock.Add(time.Hour)
-	if _, _, err := Entries(f.env, g, true, true); err != nil || len(f.ran) != 3 {
+	if _, _, err := Entries(f.env, g, true, true); err != nil || len(f.ran) != beforeOff {
 		t.Fatalf("meters off ran agy: ran=%d err=%v", len(f.ran), err)
 	}
 }
