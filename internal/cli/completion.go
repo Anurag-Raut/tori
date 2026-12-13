@@ -99,6 +99,7 @@ var (
 		{name: "login", desc: "sign in and save the login", targetFlags: targetYesFlags, signInOnly: true},
 		{name: "logout", desc: "sign out", targetFlags: targetFlags, signInOnly: true},
 		{name: "cleanup", desc: "delete old token files", flags: []candidate{yesFlag}, signInOnly: true},
+		{name: "run", desc: "launch agy", signInOnly: true},
 		{name: "billing", desc: "choose agy billing", signInOnly: true},
 		{name: "target", desc: "manage where logins live", targetedOnly: true},
 	}

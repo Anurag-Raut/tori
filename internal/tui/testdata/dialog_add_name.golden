@@ -4,13 +4,13 @@
                          |                                                |                         
                          |  Add Antigravity account                       |                         
                          |                                                |                         
-                         |  Name the account, then sign in with Google    |                         
-                         |  or save the login that is already live.       |                         
+                         |  Google logins need a name. API keys do not.   |                         
                          |                                                |                         
                          |  Name  e.g. work                               |                         
                          |                                                |                         
                          |   Sign in with Google                          |                         
                          |   Already signed in: save the live login       |                         
+                         |   Add or replace Gemini API key                |                         
                          |                                                |                         
                          |  up/dn choose - enter confirm - esc cancel     |                         
                          |                                                |                         

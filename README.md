@@ -120,7 +120,8 @@ The same actions from the command line:
 
 ```bash
 tori agy billing status   # show the default CLI billing source
-tori agy billing api      # use GEMINI_API_KEY (separate API billing)
+tori agy billing api      # enable separate API billing
+tori agy run              # launch agy with the saved key in API mode
 tori agy billing subscription  # return to Google sign-in
 tori g install            # run Google's official installer (asks first)
 tori g add                # save the logins live on agy, the App and T3 Code (groups them by email)
@@ -131,7 +132,7 @@ tori g logout             # may cancel the login at Google, so the saved copy ma
 tori g login work --t3    # pick targets: --agy, --t3 (all T3 Code instances), --t3=<instance>, --target <name>
 ```
 
-- **Antigravity CLI billing.** Export `GEMINI_API_KEY` in the environment used by Tori and `agy` to show separate subscription and API rows. Press `Shift+B` on Antigravity to choose a source, then restart `agy`. This changes the [default CLI provider](https://antigravity.google/docs/install/?tab=cli) independently of saved accounts. Tori never saves the key. Check API usage in Google AI Studio.
+- **Antigravity CLI billing.** Press `Shift+B` on Antigravity, choose **Add or replace Gemini API key**, paste into the masked field, and press Enter to save in Tori’s encrypted vault. Confirm API billing separately. Start `tori agy run` to use the saved key. Plain `agy` needs `GEMINI_API_KEY` in its environment in API mode. Switching the [default CLI provider](https://antigravity.google/docs/install/?tab=cli) affects new sessions. Check API usage in Google AI Studio.
 - **A sign-in happens only when no login is saved.** For `agy`, it prints a link; open it, choose the account, and paste the code back. Press `Ctrl+D` to cancel (`Ctrl+Z`, then `Enter`, on Windows). For T3 Code 0.1.11 and later it works the same way. For older T3 Code, Tori opens Google's page once and also prints the link; finish in the browser, or press `Ctrl+C` to cancel. Tori never signs out as part of `add` or `switch`, because signing out can revoke the login at Google.
 - **Switching saves the current login first.** If the live login matches no saved account, Tori warns "The current login isn't saved; run `tori g add` first to keep it." and goes on. It also warns when T3 Code or the Antigravity App looks to be running (Linux and macOS only): restart it, or it may keep using the old login.
 - **Targets.** Each T3 Code Antigravity instance that uses Google sign-in is one target ("T3 Code", or "T3 Code: name" if there are several). Without a flag, Tori uses your last choice, or every installed target.

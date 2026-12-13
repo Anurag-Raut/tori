@@ -122,12 +122,13 @@ type clearHeaderMsg struct{ seq int }
 
 // Model is the root Bubble Tea model for the redesigned Tori TUI.
 type Model struct {
-	agyBilling string
-	env        *provider.Env
-	providers  []provider.Provider
-	data       map[string][]provider.AccountEntry
-	errors     map[string]string
-	usageOn    map[string]bool
+	agyBilling     string
+	savedGeminiKey bool
+	env            *provider.Env
+	providers      []provider.Provider
+	data           map[string][]provider.AccountEntry
+	errors         map[string]string
+	usageOn        map[string]bool
 
 	selectedID rowID
 	hoverID    *rowID
@@ -283,6 +284,7 @@ func (m *Model) loadLocalData() {
 	for _, p := range m.providers {
 		m.usageOn[p.Key()] = m.env.IsUsageEnabled(p.Key())
 		if p.Key() == "antigravity" {
+			m.savedGeminiKey = m.env.HasGeminiKey()
 			mode, err := provider.AgyBilling(m.env, "status")
 			if err != nil {
 				m.agyBilling = "unknown"
@@ -315,7 +317,7 @@ func (m Model) shownProviders() []provider.Provider {
 func (m Model) rows() []flatRow {
 	var out []flatRow
 	for _, p := range m.shownProviders() {
-		if p.Key() == "antigravity" && (m.agyBilling == "api" || m.agyBilling == "unknown" || (m.env != nil && m.env.Getenv("GEMINI_API_KEY") != "")) {
+		if p.Key() == "antigravity" && (m.savedGeminiKey || m.agyBilling == "api" || m.agyBilling == "unknown" || (m.env != nil && m.env.Getenv("GEMINI_API_KEY") != "")) {
 			out = append(out, flatRow{provider: p, billing: "subscription"}, flatRow{provider: p, billing: "api"})
 		}
 		if m.errors[p.Key()] != "" {
@@ -873,6 +875,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m.handleMainKey(msg)
 	}
+	// Bubble Tea delivers clipboard paste results separately from key presses.
+	if m.dlg.kind == dialogGeminiKey {
+		var cmd tea.Cmd
+		m.dlg.keyInput, cmd = m.dlg.keyInput.Update(msg)
+		return m, cmd
+	}
 	return m, nil
 }
 
@@ -1205,6 +1213,13 @@ func (m Model) handleDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case dialogGeminiKey:
+		if key.Matches(msg, m.keys.Switch) {
+			return m.executeDialogChoice("save-key")
+		}
+		var cmd tea.Cmd
+		m.dlg.keyInput, cmd = m.dlg.keyInput.Update(msg)
+		return m, cmd
 	case dialogAddName:
 		return m.handleAddNameKey(msg)
 
@@ -1257,6 +1272,19 @@ func (m Model) executeDialogChoice(id string) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	if id == "edit-key" {
+		m.aliasInput.Blur()
+		m.dlg.close()
+		m.dlg.kind = dialogGeminiKey
+		input := textinput.New()
+		input.EchoMode = textinput.EchoPassword
+		input.EchoCharacter = '*'
+		input.Width = 34
+		input.Prompt = ""
+		cmd := input.Focus()
+		m.dlg.keyInput = input
+		return m, cmd
+	}
 	switch m.dlg.kind {
 	case dialogTargets:
 		if tid, ok := strings.CutPrefix(id, "target:"); ok {
@@ -1358,8 +1386,34 @@ func (m Model) executeDialogChoice(id string) (tea.Model, tea.Cmd) {
 			return m, removeAndClearCmd(m.env, p, acct.Number, acct.Email)
 		}
 
+	case dialogGeminiKey:
+		err := m.env.SaveGeminiKey(m.dlg.keyInput.Value())
+		m.dlg.close()
+		if err != nil {
+			cmd := m.setHeaderMsg(msgError, err.Error())
+			return m, cmd
+		}
+		m.savedGeminiKey = true
+		m.selectedID = rowID{providerKey: "antigravity", billing: "api"}
+		m.syncViewport()
+		return m.openBilling("api")
+	case dialogRemoveGeminiKey:
+		m.dlg.close()
+		if err := m.env.RemoveGeminiKey(); err != nil {
+			cmd := m.setHeaderMsg(msgError, err.Error())
+			return m, cmd
+		}
+		m.savedGeminiKey = false
+		m.reconcileSelection()
+		m.syncViewport()
+		cmd := m.setHeaderMsg(msgSuccess, "Saved Gemini API key removed")
+		return m, cmd
 	case dialogBilling:
 		m.dlg.close()
+		if id == "remove-key" {
+			m.dlg.kind = dialogRemoveGeminiKey
+			return m, nil
+		}
 		mode, err := provider.AgyBilling(m.env, id)
 		if err != nil {
 			cmd := m.setHeaderMsg(msgError, err.Error())
@@ -1368,7 +1422,11 @@ func (m Model) executeDialogChoice(id string) (tea.Model, tea.Cmd) {
 		m.agyBilling = mode
 		m.reconcileSelection()
 		m.syncViewport()
-		cmd := m.setHeaderMsg(msgSuccess, "agy billing: "+mode+". Restart agy to apply.")
+		notice := "agy billing: " + mode + ". Restart agy to apply."
+		if mode == "api" && m.savedGeminiKey {
+			notice = "API billing enabled. Launch with tori agy run."
+		}
+		cmd := m.setHeaderMsg(msgSuccess, notice)
 		return m, cmd
 	case dialogMetersOn:
 		if id == "enable" && m.dlg.provider != nil {

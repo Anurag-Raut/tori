@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -45,8 +46,8 @@ func AgyBilling(env *Env, action string) (string, error) {
 	case "status":
 		return mode, nil
 	case "api":
-		if strings.TrimSpace(env.Getenv("GEMINI_API_KEY")) == "" {
-			return "", errors.New("export GEMINI_API_KEY before enabling API billing")
+		if !env.HasGeminiKey() && strings.TrimSpace(env.Getenv("GEMINI_API_KEY")) == "" {
+			return "", errors.New("add a Gemini API key in Tori or export GEMINI_API_KEY first")
 		}
 		settings["modelProvider"] = json.RawMessage(`"gemini"`)
 	case "subscription":
@@ -60,4 +61,68 @@ func AgyBilling(env *Env, action string) (string, error) {
 		}
 	}
 	return action, nil
+}
+
+const geminiKeyName = "antigravity/gemini-api-key"
+
+func (e *Env) HasGeminiKey() bool {
+	_, err := os.Stat(filepath.Join(e.Root, geminiKeyName))
+	return err == nil
+}
+
+// SaveGeminiKey validates pasted input and writes only the sealed value to disk.
+func (e *Env) SaveGeminiKey(value string) error {
+	value = strings.TrimSpace(value)
+	if value == "" || strings.IndexFunc(value, func(r rune) bool { return r < 33 || r > 126 }) >= 0 {
+		return errors.New("paste a single API key without spaces")
+	}
+	return e.writeSecret(filepath.Join(e.Root, geminiKeyName), geminiKeyName, []byte(value))
+}
+
+// RemoveGeminiKey keeps the CLI usable if this is the only available key.
+func (e *Env) RemoveGeminiKey() error {
+	mode, err := AgyBilling(e, "status")
+	if err != nil {
+		return err
+	}
+	if mode == "api" {
+		return errors.New("select subscription before removing the key")
+	}
+	return os.Remove(filepath.Join(e.Root, geminiKeyName))
+}
+
+// RunCLI gives only the launched agy process the saved key, and only in API mode.
+func (g *Antigravity) RunCLI(env *Env, args []string) error {
+	bin, ok := g.binary(env)
+	if !ok {
+		return errors.New("agy is not installed")
+	}
+	mode, err := AgyBilling(env, "status")
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(bin, args...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = env.Stdin, env.Stdout, env.Stderr
+	cmd.Env = env.procEnviron()
+	if mode == "api" {
+		sealed, err := os.ReadFile(filepath.Join(env.Root, geminiKeyName))
+		if err == nil {
+			if env.Getenv("GOOGLE_GEMINI_BASE_URL") != "" {
+				return errors.New("unset GOOGLE_GEMINI_BASE_URL before launching agy with a saved key")
+			}
+			key, err := env.openVault().Open(geminiKeyName, sealed)
+			if err != nil {
+				return fmt.Errorf("cannot open saved Gemini API key: %w", err)
+			}
+			cmd.Env = append(cmd.Env, "GEMINI_API_KEY="+string(key))
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		} else if strings.TrimSpace(env.Getenv("GEMINI_API_KEY")) == "" {
+			return errors.New("add a Gemini API key in Tori first")
+		}
+	}
+	if env.RunCommand == nil {
+		return errors.New("cannot launch agy here")
+	}
+	return env.RunCommand(cmd)
 }

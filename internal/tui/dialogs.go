@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -27,6 +28,8 @@ const (
 	dialogAccount
 	dialogCleanup
 	dialogRemove
+	dialogGeminiKey
+	dialogRemoveGeminiKey
 	dialogBilling
 	dialogMetersOn
 	dialogHelp
@@ -53,6 +56,7 @@ type dialogRect struct {
 
 // dialogState tracks active modal dialog state.
 type dialogState struct {
+	keyInput       textinput.Model
 	kind           dialogKind
 	provider       provider.Provider
 	account        *provider.AccountEntry
@@ -129,6 +133,7 @@ func (m Model) dialogChoices() []dialogChoice {
 		return []dialogChoice{
 			{id: "signin", label: "Sign in with Google"},
 			{id: "save", label: "Already signed in: save the live login"},
+			{id: "edit-key", label: "Add or replace Gemini API key"},
 		}
 
 	case dialogInstall:
@@ -194,7 +199,13 @@ func (m Model) dialogChoices() []dialogChoice {
 		}
 
 	case dialogBilling:
-		return []dialogChoice{{id: "subscription", label: "Google subscription"}, {id: "api", label: "Gemini API key"}, {id: "cancel", label: "Cancel"}}
+		choices := []dialogChoice{{id: "subscription", label: "Google subscription"}, {id: "api", label: "Gemini API key"}, {id: "edit-key", label: "Add or replace Gemini API key"}}
+		if m.savedGeminiKey {
+			choices = append(choices, dialogChoice{id: "remove-key", label: "Remove saved key", destructive: true})
+		}
+		return append(choices, dialogChoice{id: "cancel", label: "Cancel"})
+	case dialogRemoveGeminiKey:
+		return []dialogChoice{{id: "cancel", label: "Cancel"}, {id: "remove", label: "Remove saved key", destructive: true}}
 	case dialogMetersOn:
 		// Turn on is default (index 0).
 		return []dialogChoice{
@@ -361,7 +372,7 @@ func (m Model) buildDialog() (string, []dialogHit, dialogRect) {
 		}
 		lines = append(lines, m.theme.dialogTitle.Render(fmt.Sprintf("Add %s account", toolName)))
 		lines = append(lines, "")
-		addWrapped("Name the account, then sign in with Google or save the login that is already live.", m.theme.text)
+		addWrapped("Google logins need a name. API keys do not.", m.theme.text)
 		lines = append(lines, "")
 		lines = append(lines, m.theme.dim.Render("Name  ")+m.aliasInput.View())
 		if m.dlg.needName {
@@ -482,11 +493,27 @@ func (m Model) buildDialog() (string, []dialogHit, dialogRect) {
 		renderChoices(m.dialogChoices())
 		hintLine = renderHint(m.glyphs.keyEnter, "choose", "esc", "cancel")
 
+	case dialogGeminiKey:
+		title := "Save Gemini API key"
+		if m.savedGeminiKey {
+			title = "Replace saved Gemini API key"
+		}
+		lines = append(lines, m.theme.dialogTitle.Render(title), "")
+		addWrapped("Paste your key below. Tori encrypts it in the local vault. Saving does not change billing.", m.theme.dim)
+		lines = append(lines, "", m.dlg.keyInput.View())
+		hintLine = renderHint(m.glyphs.keyEnter, "save", "esc", "cancel")
+	case dialogRemoveGeminiKey:
+		lines = append(lines, m.theme.dialogTitle.Render("Remove saved Gemini API key?"), "")
+		addWrapped("This deletes the local copy only. It does not revoke the key in Google AI Studio.", m.theme.dim)
+		renderChoices(m.dialogChoices())
+		hintLine = renderHint(m.glyphs.keyEnter, "choose", "esc", "cancel")
 	case dialogBilling:
 		lines = append(lines, m.theme.dialogTitle.Render("agy CLI billing · "+m.agyBilling), "")
 		addWrapped("Applies to all default agy CLI sessions after restart. API usage is billed separately and tracked in Google AI Studio.", m.theme.dim)
-		if m.env.Getenv("GEMINI_API_KEY") == "" {
-			addWrapped("Export GEMINI_API_KEY and reopen Tori to add the API row.", m.theme.warn)
+		if m.savedGeminiKey {
+			addWrapped("Use tori agy run for the saved key. Plain agy requires GEMINI_API_KEY in your shell.", m.theme.warn)
+		} else if m.env.Getenv("GEMINI_API_KEY") == "" {
+			addWrapped("Add a key below before enabling API billing.", m.theme.warn)
 		}
 		lines = append(lines, "")
 		renderChoices(m.dialogChoices())

@@ -1044,3 +1044,36 @@ func TestFooterSaysSwitchToCheck(t *testing.T) {
 		t.Fatalf("footer = %q", footer)
 	}
 }
+
+// TestGeminiKeyPaste keeps the key masked and encrypted until an API launch.
+func TestGeminiKeyPaste(t *testing.T) {
+	m, env, _, _ := signInModel(t)
+	m, _ = m.openBilling("")
+	m, _ = press(t, m, keyType(tea.KeyDown))
+	m, _ = press(t, m, keyType(tea.KeyDown))
+	m, _ = press(t, m, keyType(tea.KeyEnter))
+	const value = "fixture-key-for-paste"
+	m, _ = press(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(value), Paste: true})
+	if m.dlg.kind != dialogGeminiKey || strings.Contains(m.dlg.keyInput.View(), value) {
+		t.Fatal("expected masked key input")
+	}
+	m, _ = press(t, m, keyType(tea.KeyEnter))
+	data, err := os.ReadFile(filepath.Join(env.Root, "antigravity", "gemini-api-key"))
+	if err != nil || strings.Contains(string(data), value) || m.dlg.keyInput.Value() != "" {
+		t.Fatal("expected sealed storage and cleared input")
+	}
+	if mode, err := provider.AgyBilling(env, "status"); err != nil || mode != "subscription" {
+		t.Fatal("saving must not enable API billing")
+	}
+	m, _ = press(t, m, keyType(tea.KeyEnter))
+	env.ProcEnviron = func() []string { return nil }
+	env.RunCommand = func(cmd *exec.Cmd) error {
+		if !slices.Contains(cmd.Env, "GEMINI_API_KEY="+value) || strings.Contains(strings.Join(cmd.Args, " "), value) {
+			t.Fatal("expected key only in launch environment")
+		}
+		return nil
+	}
+	if err := (&provider.Antigravity{}).RunCLI(env, nil); err != nil {
+		t.Fatal(err)
+	}
+}

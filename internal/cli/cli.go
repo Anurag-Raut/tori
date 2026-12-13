@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"runtime"
 	"strings"
 	"time"
@@ -145,6 +146,20 @@ func run(env *provider.Env, args []string, version string, ioCfg IO, runTUI func
 		}
 	}
 
+	// Pass agy flags through verbatim, including --ascii.
+	if len(args) >= 2 && args[1] == "run" {
+		if g, ok := provider.Find(args[0]).(*provider.Antigravity); ok {
+			if err := g.RunCLI(env, args[2:]); err != nil {
+				var exit *exec.ExitError
+				if errors.As(err, &exit) {
+					return exit.ExitCode()
+				}
+				fmt.Fprintln(ioCfg.Stderr, "tori:", err)
+				return 1
+			}
+			return 0
+		}
+	}
 	if hasFlag(args, "--ascii") {
 		cloned := *env
 		cloned.ASCII = true
@@ -451,7 +466,9 @@ func runProvider(env *provider.Env, p provider.Provider, argv []string, ioCfg IO
 		fmt.Fprintln(ioCfg.Stdout, "agy billing:", mode)
 		if mode == "api" {
 			fmt.Fprintln(ioCfg.Stdout, "Separate API billing. Check usage in Google AI Studio.")
-			if strings.TrimSpace(env.Getenv("GEMINI_API_KEY")) == "" {
+			if env.HasGeminiKey() {
+				fmt.Fprintln(ioCfg.Stdout, "Use tori agy run to launch with the saved key.")
+			} else if strings.TrimSpace(env.Getenv("GEMINI_API_KEY")) == "" {
 				fmt.Fprintln(ioCfg.Stdout, "GEMINI_API_KEY is missing in this environment.")
 			}
 		}
@@ -672,7 +689,8 @@ func signInHelp(p provider.SignInProvider) string {
   list | status        saved accounts / where the current one is live
   remove <ref>         forget a saved account (--yes skips the question)
   alias <ref> <name>   set a short name (--unset clears)
-  billing status|subscription|api   select agy billing (API requires GEMINI_API_KEY)
+  billing status|subscription|api   select agy billing
+  run [args...]        launch agy with the saved key in API mode
   cleanup              delete tokens saved by older versions (asks first)
   target               list, add or remove where logins live (tori %[1]s target help)
 
