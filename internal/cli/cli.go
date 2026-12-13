@@ -585,7 +585,7 @@ func runProvider(env *provider.Env, p provider.Provider, argv []string, ioCfg IO
 		if err != nil {
 			return err
 		}
-		if key := env.LauncherKey(p.Key()); key != nil && env.HasAPIKey(p.Key()) && clean[0] == fmt.Sprint(provider.NextSlotNumber(accts)) {
+		if key, ok := provider.ResolveLauncherKey(accts, env.LauncherKeys(p.Key()), clean[0]); ok && key.KeyID != "" {
 			ok, err := confirm("Disable and remove the saved "+key.Email+"? [y/N] ", yes, ioCfg)
 			if err != nil {
 				return err
@@ -594,7 +594,7 @@ func runProvider(env *provider.Env, p provider.Provider, argv []string, ioCfg IO
 				fmt.Fprintln(ioCfg.Stdout, "Cancelled.")
 				return nil
 			}
-			if err := env.RemoveAPIKey(p.Key()); err != nil {
+			if err := env.RemoveAPIKeyByID(p.Key(), key.KeyID); err != nil {
 				return err
 			}
 			fmt.Fprintln(ioCfg.Stdout, "Saved API key removed.")
@@ -628,6 +628,12 @@ func runProvider(env *provider.Env, p provider.Provider, argv []string, ioCfg IO
 			for _, s := range accts {
 				if s.Meta.Alias != "" {
 					fmt.Fprintf(ioCfg.Stdout, "%d: %s\n", s.Number, s.Meta.Alias)
+				}
+			}
+			next := provider.NextSlotNumber(accts)
+			for i, k := range env.LauncherKeys(p.Key()) {
+				if k.Alias != nil && *k.Alias != "" {
+					fmt.Fprintf(ioCfg.Stdout, "%d: %s\n", next+i, *k.Alias)
 				}
 			}
 			return nil
@@ -755,10 +761,14 @@ func listedAccounts(env *provider.Env, p provider.Provider, force bool) ([]provi
 	if err != nil {
 		return nil, nil, err
 	}
-	key := env.LauncherKey(p.Key())
-	entries = provider.WithLauncherKey(entries, key)
-	if key != nil && key.Active {
-		cur = &entries[len(entries)-1].Number
+	keys := env.LauncherKeys(p.Key())
+	entries = provider.WithLauncherKeys(entries, keys)
+	for i := range entries {
+		if entries[i].Active {
+			n := entries[i].Number
+			cur = &n
+			break
+		}
 	}
 	return entries, cur, nil
 }
@@ -806,6 +816,8 @@ func printProviderList(env *provider.Env, p provider.Provider, args []string, w 
 		label := e.Email
 		if i < len(accts) && accts[i].Number == e.Number {
 			label = p.Label(e.Number, accts[i].Meta)
+		} else if e.Alias != nil && *e.Alias != "" {
+			label = fmt.Sprintf("%s [%s]", e.Email, *e.Alias)
 		}
 		left := fmt.Sprintf(" %s %d: %s", mark, e.Number, label)
 		if len(e.SignedIn) > 0 {
@@ -840,7 +852,11 @@ func printProviderList(env *provider.Env, p provider.Provider, args []string, w 
 
 func printProviderStatus(env *provider.Env, p provider.Provider, w io.Writer) error {
 	if key := env.LauncherKey(p.Key()); key != nil && key.Active {
-		fmt.Fprintf(w, "Selected for tori %s run: %s\n", p.Short(), key.Email)
+		label := key.Email
+		if key.Alias != nil && *key.Alias != "" {
+			label = fmt.Sprintf("%s [%s]", key.Email, *key.Alias)
+		}
+		fmt.Fprintf(w, "Selected for tori %s run: %s\n", p.Short(), label)
 		return nil
 	}
 	st, err := p.Status(env)

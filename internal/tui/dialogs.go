@@ -58,6 +58,8 @@ type dialogRect struct {
 // dialogState tracks active modal dialog state.
 type dialogState struct {
 	keyInput       textinput.Model
+	replaceKeyID   string
+	keyField       int
 	kind           dialogKind
 	provider       provider.Provider
 	account        *provider.AccountEntry
@@ -146,7 +148,7 @@ func (m Model) dialogChoices() []dialogChoice {
 		return []dialogChoice{
 			{id: "signin", label: "Sign in with Google"},
 			{id: "save", label: "Already signed in: save the live login"},
-			{id: "edit-key", label: "Add or replace Gemini API key"},
+			{id: "edit-key", label: "Gemini API key"},
 		}
 
 	case dialogInstall:
@@ -514,8 +516,8 @@ func (m Model) buildDialog() (string, []dialogHit, dialogRect) {
 
 	case dialogAPIKey:
 		tool := m.dlg.provider.Key()
-		title := "Save " + apiLabels[tool]
-		if m.env.HasAPIKey(tool) {
+		title := "Add " + apiLabels[tool]
+		if m.dlg.replaceKeyID != "" {
 			title = "Replace " + apiLabels[tool]
 		}
 		lines = append(lines, m.theme.dialogTitle.Render(title), "")
@@ -524,9 +526,11 @@ func (m Model) buildDialog() (string, []dialogHit, dialogRect) {
 			addWrapped("When selected, Codex may store the active key in plaintext in auth.json.", m.theme.warn)
 		}
 		input := m.dlg.keyInput
-		input.Width = min(input.Width, innerW-1)
-		lines = append(lines, "", input.View())
-		hintLine = renderHint(m.glyphs.keyEnter, "save", "esc", "cancel")
+		input.Width = min(input.Width, max(10, innerW-7))
+		alias := m.aliasInput
+		alias.Width = min(alias.Width, max(10, innerW-7))
+		lines = append(lines, "", m.theme.dim.Render("Key   ")+input.View(), m.theme.dim.Render("Alias ")+alias.View())
+		hintLine = renderHint("tab", "field", m.glyphs.keyEnter, "save", "esc", "cancel")
 	case dialogRemoveAPIKey:
 		lines = append(lines, m.theme.dialogTitle.Render("Remove "+apiLabels[m.dlg.provider.Key()]+"?"), "")
 		addWrapped("This disables API mode and deletes only the local copy. The provider key remains valid.", m.theme.dim)

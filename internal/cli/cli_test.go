@@ -653,3 +653,53 @@ func TestAPIKeyCommands(t *testing.T) {
 		})
 	}
 }
+
+func TestMultiAPIKeyCLIWorkflow(t *testing.T) {
+	for _, tool := range []string{"claude", "agy"} {
+		t.Run(tool, func(t *testing.T) {
+			env, vars := setupCLIEnv(t, nil)
+			env.DisableNetwork = true
+			vars["TORI_AGY_BIN"] = filepath.Join(env.Home, "agy")
+			if err := os.WriteFile(vars["TORI_AGY_BIN"], []byte("stub"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			const first = "first-secret-fixture"
+			const second = "second-secret-fixture"
+			if rc, _, _ := runCmd(env, first+"\n", false, tool, "add", "--api-key"); rc != 0 {
+				t.Fatal("add first key failed")
+			}
+			if rc, _, _ := runCmd(env, second+"\n", false, tool, "add", "--api-key"); rc != 0 {
+				t.Fatal("add second key failed")
+			}
+			if rc, _, _ := runCmd(env, "", false, tool, "alias", "1", "personal"); rc != 0 {
+				t.Fatal("alias first key failed")
+			}
+			if rc, _, _ := runCmd(env, "", false, tool, "alias", "2", "work"); rc != 0 {
+				t.Fatal("alias second key failed")
+			}
+			if rc, _, _ := runCmd(env, "", false, tool, "switch", "work"); rc != 0 {
+				t.Fatal("switch by alias failed")
+			}
+			var gotVal string
+			env.RunCommand = func(cmd *exec.Cmd) error {
+				wantVar := map[string]string{"claude": "ANTHROPIC_API_KEY", "agy": "GEMINI_API_KEY"}[tool]
+				for _, kv := range cmd.Env {
+					if v, ok := strings.CutPrefix(kv, wantVar+"="); ok {
+						gotVal = v
+					}
+				}
+				return nil
+			}
+			if rc, _, _ := runCmd(env, "", false, tool, "run"); rc != 0 || gotVal != second {
+				t.Fatalf("expected second key injected, got rc=%d match=%v", rc, gotVal == second)
+			}
+			if rc, _, _ := runCmd(env, "", false, tool, "remove", "personal", "--yes"); rc != 0 {
+				t.Fatal("remove by alias failed")
+			}
+			var result provider.JSONList
+			if rc, out, _ := runCmd(env, "", false, tool, "list", "--json"); rc != 0 || json.Unmarshal([]byte(out), &result) != nil || len(result.Accounts) != 1 || !result.Accounts[0].Active || result.Accounts[0].Alias == nil || *result.Accounts[0].Alias != "work" {
+				t.Fatalf("expected remaining active work key, got %s", out)
+			}
+		})
+	}
+}

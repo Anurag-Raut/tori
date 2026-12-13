@@ -1055,7 +1055,11 @@ func TestGeminiKeyPaste(t *testing.T) {
 		t.Fatal("expected masked key input")
 	}
 	m, _ = press(t, m, keyType(tea.KeyEnter))
-	data, err := os.ReadFile(filepath.Join(env.Root, "antigravity", "gemini-api-key"))
+	keys := m.apiRows["antigravity"]
+	if len(keys) != 1 || keys[0].KeyID == "" {
+		t.Fatal("expected one saved key")
+	}
+	data, err := os.ReadFile(filepath.Join(env.Root, "antigravity", "api-keys", keys[0].KeyID+".key"))
 	if err != nil || strings.Contains(string(data), value) || m.dlg.keyInput.Value() != "" {
 		t.Fatal("expected sealed storage and cleared input")
 	}
@@ -1154,7 +1158,7 @@ func TestAPIKeyRows(t *testing.T) {
 				if !m.data[tool][0].Active || m.data[tool][1].Active {
 					t.Fatal("Codex login not restored")
 				}
-			} else if m.apiRows[tool].Active {
+			} else if m.hasActiveAPIKey(tool) {
 				t.Fatal("API mode still active after switching back")
 			}
 		})
@@ -1172,5 +1176,62 @@ func TestCodexKeyResaveSelection(t *testing.T) {
 	}
 	if len(m.data["codex"]) != 2 || m.selectedID.slotNum != 1 {
 		t.Fatal("expected first key selected and no duplicate")
+	}
+}
+
+func TestMultiAPIKeysClaudeAndAntigravity(t *testing.T) {
+	for _, p := range []provider.Provider{&provider.Claude{}, &provider.Antigravity{}} {
+		t.Run(p.Key(), func(t *testing.T) {
+			m, env, _, _ := signInModel(t, "work")
+			writeClaudeSlot(t, env, "one", "one@example.com", "pro", "", true)
+			m.loadLocalData()
+
+			for i, value := range []string{"key-one-fixture", "key-two-fixture", "key-one-fixture"} {
+				m, _ = m.openKeyInput(p)
+				m, _ = press(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(value), Paste: true})
+				if i == 0 {
+					m, _ = press(t, m, keyType(tea.KeyTab))
+					m, _ = press(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("Personal")})
+				} else if i == 1 {
+					m, _ = press(t, m, keyType(tea.KeyTab))
+					m, _ = press(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("Work")})
+				}
+				m, _ = press(t, m, keyType(tea.KeyEnter))
+			}
+			keys := m.apiRows[p.Key()]
+			if len(keys) != 2 {
+				t.Fatalf("expected 2 saved keys, got %d", len(keys))
+			}
+			if keys[0].Alias == nil || *keys[0].Alias != "Personal" || keys[1].Alias == nil || *keys[1].Alias != "Work" {
+				t.Fatalf("expected aliases Personal and Work, got %+v", keys)
+			}
+			if m.selectedID.slotNum != 2 {
+				t.Fatalf("expected first key (slot 2) selected on re-paste, got %+v", m.selectedID)
+			}
+
+			rows := m.rows()
+			var keyRows []flatRow
+			for _, r := range rows {
+				if r.provider.Key() == p.Key() && r.launcherKey {
+					keyRows = append(keyRows, r)
+				}
+			}
+			if len(keyRows) != 2 {
+				t.Fatalf("expected 2 launcher key rows, got %d", len(keyRows))
+			}
+
+			m, _ = m.activateRow(keyRows[1])
+			if !m.apiRows[p.Key()][1].Active || m.apiRows[p.Key()][0].Active {
+				t.Fatalf("expected second key active, got %+v", m.apiRows[p.Key()])
+			}
+
+			if err := env.RemoveAPIKeyByID(p.Key(), m.apiRows[p.Key()][0].KeyID); err != nil {
+				t.Fatal(err)
+			}
+			m.loadLocalData()
+			if len(m.apiRows[p.Key()]) != 1 || !m.apiRows[p.Key()][0].Active {
+				t.Fatalf("removing inactive key should keep active key selected, got %+v", m.apiRows[p.Key()])
+			}
+		})
 	}
 }

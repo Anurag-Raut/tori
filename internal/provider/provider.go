@@ -274,6 +274,7 @@ type AccountEntry struct {
 	Plan   *PlanInfo  `json:"plan"`
 	Usage  *UsageInfo `json:"usage"`
 	Note   string     `json:"-"`
+	KeyID  string     `json:"-"`
 	// SignedIn names the targets where the account is live now (Antigravity).
 	SignedIn []string `json:"-"`
 	// SwitchToCheck is set when the reading is old and Tori can't read this
@@ -479,11 +480,11 @@ func Switch(env *Env, p Provider, ref string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if ref != "" && ref == strconv.Itoa(NextSlotNumber(accts)) && env.LauncherKey(p.Key()) != nil {
+	if key, ok := ResolveLauncherKey(accts, env.LauncherKeys(p.Key()), ref); ok {
 		if len(env.Targets) > 0 && (len(env.Targets) != 1 || env.Targets[0] != TargetAgy) {
 			return nil, Fail("Gemini API keys apply only to agy")
 		}
-		if err := env.SetAPIActive(p.Key(), true); err != nil {
+		if err := env.SetAPIKeyActive(p.Key(), key.KeyID); err != nil {
 			return nil, err
 		}
 		return []string{fmt.Sprintf("API key selected. Launch with tori %s run.", p.Short())}, nil
@@ -563,6 +564,13 @@ func SetAlias(env *Env, p Provider, ref, alias string, unset bool) (string, erro
 	accts, err := p.Slots(env)
 	if err != nil {
 		return "", err
+	}
+	if key, ok := ResolveLauncherKey(accts, env.LauncherKeys(p.Key()), ref); ok && key.KeyID != "" {
+		label, err := env.SetAPIKeyAlias(p.Key(), key.KeyID, alias, unset)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("Slot %d: %s", key.Number, label), nil
 	}
 	slot, err := Resolve(p, ref, accts)
 	if err != nil {

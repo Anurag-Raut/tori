@@ -88,7 +88,7 @@ Press `a`, choose a tool, and pick its API key option. Paste into the masked fie
 | Codex | `tori codex add --api-key` | `tori codex run` |
 | Antigravity CLI | `tori agy add --api-key` | `tori agy run` |
 
-Tori encrypts saved keys. Claude and Gemini each have one replaceable key, passed to the CLI at launch. Plain `claude` and `agy` cannot read Tori’s vault. Codex uses its own credential store when selected, which can be a plaintext `auth.json` file. For Antigravity, include `agy` when switching back to a Google account. T3-only switches leave CLI billing unchanged.
+Tori encrypts saved keys and supports multiple API keys per provider (name them with `tori <tool> alias`). Claude and Gemini keys are passed to the CLI at launch — plain `claude` and `agy` cannot read Tori’s vault. Codex uses its own credential store when selected, which can be a plaintext `auth.json` file. For Antigravity, include `agy` when switching back to a Google account. T3-only switches leave CLI billing unchanged.
 
 ### Claude Code
 

@@ -571,9 +571,27 @@ func accountCompletions(env *provider.Env, p provider.Provider, command string) 
 			out = append(out, candidate{ref, label})
 		}
 	}
-	if command == "switch" || command == "remove" {
-		if k := env.LauncherKey(p.Key()); k != nil && (command == "switch" || env.HasAPIKey(p.Key())) {
-			out = append(out, candidate{strconv.Itoa(provider.NextSlotNumber(slots)), k.Email})
+	if command == "switch" || command == "remove" || command == "alias" {
+		next := provider.NextSlotNumber(slots)
+		for i, k := range env.LauncherKeys(p.Key()) {
+			if command != "switch" && k.KeyID == "" {
+				continue
+			}
+			label := k.Email
+			if k.Alias != nil && *k.Alias != "" {
+				label += " [" + *k.Alias + "]"
+			}
+			refs := []string{strconv.Itoa(next + i)}
+			if k.Alias != nil && *k.Alias != "" {
+				refs = append(refs, *k.Alias)
+			}
+			for _, ref := range refs {
+				if ref == "" || seen[ref] || strings.IndexFunc(ref, unicode.IsControl) >= 0 {
+					continue
+				}
+				seen[ref] = true
+				out = append(out, candidate{ref, label})
+			}
 		}
 	}
 	return out
