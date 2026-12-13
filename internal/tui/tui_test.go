@@ -522,7 +522,7 @@ func TestWideThreeWindowDegradation(t *testing.T) {
 
 	// At 112 cols, 3 windows with barW=4 fits WITH alias and plan.
 	cols112 := computeWideColumns(112, 3)
-	if cols112.barW != 4 || cols112.aliasW != 11 || cols112.planW != 7 {
+	if cols112.barW != 4 || cols112.aliasW != 11 || cols112.planW != 8 {
 		t.Fatalf("unexpected 3-window layout at 112 cols: %+v", cols112)
 	}
 }
