@@ -531,6 +531,7 @@ func (g *Antigravity) parseSummary(data map[string]any) []Window {
 		entry Window
 	}
 	byWin := map[string][]bucketItem{"5h": nil, "weekly": nil}
+	disabledWin := map[string]bool{}
 	for _, rg := range rawGroups {
 		gm, ok := rg.(map[string]any)
 		if !ok {
@@ -542,11 +543,12 @@ func (g *Antigravity) parseSummary(data map[string]any) []Window {
 			if !ok {
 				continue
 			}
-			if disabled, _ := b["disabled"].(bool); disabled {
-				continue
-			}
 			win := getString(b, "window")
 			if win != "5h" && win != "weekly" {
+				continue
+			}
+			if disabled, _ := b["disabled"].(bool); disabled {
+				disabledWin[win] = true
 				continue
 			}
 			if entry, ok := agyQuotaEntry(b); ok {
@@ -588,7 +590,12 @@ func (g *Antigravity) parseSummary(data map[string]any) []Window {
 		return &best
 	}
 
-	return agyAsWindows(pick("5h", "gemini-5h"), pick("weekly", "gemini-weekly"))
+	five := pick("5h", "gemini-5h")
+	seven := pick("weekly", "gemini-weekly")
+	if five == nil && seven != nil && seven.Pct >= 100 && disabledWin["5h"] {
+		five = &Window{Pct: 100}
+	}
+	return agyAsWindows(five, seven)
 }
 
 // Fetch reads quota for slot by running Google's own `agy usage --json`.

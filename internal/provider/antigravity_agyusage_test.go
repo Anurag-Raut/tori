@@ -41,6 +41,27 @@ func TestParseAgyUsageOutput(t *testing.T) {
 			t.Errorf("%q: got %+v, want nothing", raw, got)
 		}
 	}
+
+	exhaustedWeekly := `{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[` +
+		`{"id":"gemini-weekly","window":"weekly","remaining_fraction":0,"reset_time":"2026-12-13T17:01:49Z"},` +
+		`{"id":"gemini-5h","window":"5h","disabled":true,"remaining_fraction":1}]}]}}}`
+	wantExhausted := []Window{
+		{Label: "5h", Pct: 100},
+		{Label: "7d", Pct: 100, ResetsAt: "2026-12-13T17:01:49Z"},
+	}
+	if got := parseAgyUsageOutput([]byte(exhaustedWeekly)); !reflect.DeepEqual(got, wantExhausted) {
+		t.Errorf("exhausted weekly: got %+v, want %+v", got, wantExhausted)
+	}
+
+	disabledOnly := `{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[` +
+		`{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.5,"reset_time":"2026-12-13T17:01:49Z"},` +
+		`{"id":"gemini-5h","window":"5h","disabled":true,"remaining_fraction":1}]}]}}}`
+	wantDisabledOnly := []Window{
+		{Label: "7d", Pct: 50, ResetsAt: "2026-12-13T17:01:49Z"},
+	}
+	if got := parseAgyUsageOutput([]byte(disabledOnly)); !reflect.DeepEqual(got, wantDisabledOnly) {
+		t.Errorf("disabled 5h with remaining weekly: got %+v, want %+v", got, wantDisabledOnly)
+	}
 }
 
 // expiredAgyFixture has one saved account signed in to agy whose access token
