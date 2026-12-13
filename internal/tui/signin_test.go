@@ -1085,16 +1085,30 @@ func TestAPIKeyRows(t *testing.T) {
 			writeCodexSlot(t, env, "two", "two@example.com", "plus", "", true)
 			m.loadLocalData()
 			m, _ = press(t, m, keyRune('a'))
+			foundTool := false
+			for i, c := range m.dialogChoices() {
+				if strings.HasPrefix(c.id, "key:") {
+					t.Fatalf("unexpected top-level key choice %q in Add menu", c.id)
+				}
+				if c.id == "tool:"+tool {
+					m.dlg.cursor = i
+					foundTool = true
+				}
+			}
+			if !foundTool {
+				t.Fatal("tool missing from Add menu")
+			}
+			m, _ = press(t, m, keyType(tea.KeyEnter))
 			found := false
 			for i, c := range m.dialogChoices() {
-				if c.id == "key:"+tool {
+				if c.id == "edit-key" {
 					m.dlg.cursor = i
 					found = true
 					break
 				}
 			}
 			if !found {
-				t.Fatal("key missing from Add menu")
+				t.Fatal("key missing from provider Add dialog")
 			}
 			m, _ = press(t, m, keyType(tea.KeyEnter))
 			m, _ = press(t, m, tea.KeyMsg{Type: tea.KeyRunes, Paste: true, Runes: []rune("fixture-only")})

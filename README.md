@@ -80,7 +80,7 @@ Run `tori` and press `a` for the guided add flow. The picker is the main interfa
 
 ### API keys
 
-Press `a` and choose **Anthropic API key**, **OpenAI API key**, or **Gemini API key**. Paste into the masked field and press Enter to save. Select the new row to use it, or select a subscription account to switch back. API usage may incur charges.
+Press `a`, choose a tool, and pick its API key option. Paste into the masked field and press Enter to save. Select the new row to use it, or select a subscription account to switch back. API usage may incur charges.
 
 | Tool | Hidden CLI prompt | Launch after selecting a row |
 |---|---|---|

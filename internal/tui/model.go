@@ -1142,10 +1142,10 @@ func (m Model) activateRow(row flatRow) (Model, tea.Cmd) {
 		if signsIn {
 			return m.openSignIn(sp)
 		}
-		// Empty tool -> jump directly to checking status for this tool.
 		m.dlg.close()
+		m.dlg.kind = dialogAddMethod
 		m.dlg.provider = row.provider
-		return m, checkAddStatusCmd(m.env, row.provider, false)
+		return m, nil
 	}
 	if row.account.Active {
 		if signsIn {
@@ -1321,12 +1321,6 @@ func (m Model) executeDialogChoice(id string) (tea.Model, tea.Cmd) {
 	if id == "edit-key" {
 		return m.openKeyInput(m.dlg.provider)
 	}
-	if tool, ok := strings.CutPrefix(id, "key:"); ok {
-		if p := provider.Find(tool); p != nil {
-			return m.openKeyInput(p)
-		}
-		return m, nil
-	}
 	switch m.dlg.kind {
 	case dialogTargets:
 		if tid, ok := strings.CutPrefix(id, "target:"); ok {
@@ -1397,10 +1391,18 @@ func (m Model) executeDialogChoice(id string) (tea.Model, tea.Cmd) {
 					if sp, ok := p.(provider.SignInProvider); ok {
 						return m.openSignIn(sp)
 					}
+					m.dlg.close()
+					m.dlg.kind = dialogAddMethod
 					m.dlg.provider = p
-					return m, checkAddStatusCmd(m.env, p, false)
+					return m, nil
 				}
 			}
+		}
+
+	case dialogAddMethod:
+		if id == "login" && m.dlg.provider != nil {
+			p := m.dlg.provider
+			return m, checkAddStatusCmd(m.env, p, false)
 		}
 
 	case dialogAddAlreadySaved:

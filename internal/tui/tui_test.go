@@ -1113,8 +1113,16 @@ func TestMetersToggleAndAddFlow(t *testing.T) {
 	if m.dlg.kind != dialogAddPickTool {
 		t.Fatalf("expected dialogAddPickTool, got %v", m.dlg.kind)
 	}
-	m.dlg.cursor = 0 // Claude Code
+	m.dlg.cursor = 0
 	next, cmd := m.Update(keyType(tea.KeyEnter))
+	m = next.(Model)
+	if m.dlg.kind != dialogAddMethod {
+		t.Fatalf("expected dialogAddMethod, got %v", m.dlg.kind)
+	}
+	if choices := m.dialogChoices(); len(choices) != 2 || choices[1].id != "edit-key" || choices[1].label != "Anthropic API key" {
+		t.Fatalf("expected API key option inside Claude add dialog, got %+v", choices)
+	}
+	next, cmd = m.Update(keyType(tea.KeyEnter))
 	m = next.(Model)
 	m, _ = execCmd(m, cmd)
 	if m.dlg.kind != dialogAddSignIn {

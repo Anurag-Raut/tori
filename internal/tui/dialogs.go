@@ -19,6 +19,7 @@ type dialogKind int
 const (
 	dialogNone dialogKind = iota
 	dialogAddPickTool
+	dialogAddMethod
 	dialogAddSignIn
 	dialogAddAlreadySaved
 	dialogAddSave
@@ -117,10 +118,19 @@ func (m Model) dialogChoices() []dialogChoice {
 				toolIconKey: p.Key(),
 			})
 		}
-		for _, p := range m.providers {
-			out = append(out, dialogChoice{id: "key:" + p.Key(), label: apiLabels[p.Key()], toolIconKey: p.Key()})
-		}
 		return out
+
+	case dialogAddMethod:
+		keyLabel := "API key"
+		if m.dlg.provider != nil {
+			if l := apiLabels[m.dlg.provider.Key()]; l != "" {
+				keyLabel = l
+			}
+		}
+		return []dialogChoice{
+			{id: "login", label: "Sign in / save live login"},
+			{id: "edit-key", label: keyLabel},
+		}
 
 	case dialogAddAlreadySaved:
 		slotN := 0
@@ -279,6 +289,16 @@ func (m Model) buildDialog() (string, []dialogHit, dialogRect) {
 	switch m.dlg.kind {
 	case dialogAddPickTool:
 		lines = append(lines, m.theme.dialogTitle.Render("Add account"))
+		lines = append(lines, "")
+		renderChoices(m.dialogChoices())
+		hintLine = renderHint(m.glyphs.keyEnter, "choose", "esc", "cancel")
+
+	case dialogAddMethod:
+		title := "Add account"
+		if m.dlg.provider != nil {
+			title = fmt.Sprintf("Add %s account", m.dlg.provider.Title())
+		}
+		lines = append(lines, m.theme.dialogTitle.Render(title))
 		lines = append(lines, "")
 		renderChoices(m.dialogChoices())
 		hintLine = renderHint(m.glyphs.keyEnter, "choose", "esc", "cancel")
