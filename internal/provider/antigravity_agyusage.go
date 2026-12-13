@@ -78,6 +78,7 @@ func (g *Antigravity) agyUsage(env *Env, slot store.Slot) ([]Window, error) {
 	if len(wins) == 0 {
 		return nil, errors.New("agy usage gave no quota")
 	}
+	g.refreshAgyTier(env, slot, bin)
 	return wins, nil
 }
 

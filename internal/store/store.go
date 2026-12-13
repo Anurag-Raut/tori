@@ -17,7 +17,8 @@ type Meta struct {
 	AccountUUID string `json:"accountUuid,omitempty"`
 	AccountID   string `json:"accountId,omitempty"`
 	Email       string `json:"email,omitempty"`
-	Plan        string `json:"plan,omitempty"`
+	Plan          string `json:"plan,omitempty"`
+	PlanCheckedAt int64  `json:"planCheckedAt,omitempty"`
 	Alias       string `json:"alias,omitempty"`
 	Added       int64  `json:"added,omitempty"`
 	// Fingerprints holds, per Antigravity target, the sha256 of the saved

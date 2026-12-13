@@ -91,7 +91,7 @@ func TestAntigravityExpiredLoginReadViaAgyUsage(t *testing.T) {
 	var ran [][]string
 	f.env.RunCommand = func(cmd *exec.Cmd) error {
 		ran = append(ran, cmd.Args)
-		if cmd.Stdin != nil {
+		if len(cmd.Args) >= 2 && cmd.Args[1] == "usage" && cmd.Stdin != nil {
 			t.Error("agy usage must get no terminal input")
 		}
 		// agy renews its own login and answers.
@@ -105,7 +105,7 @@ func TestAntigravityExpiredLoginReadViaAgyUsage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := [][]string{{f.bin, "usage", "--json"}}; !reflect.DeepEqual(ran, want) {
+	if want := [][]string{{f.bin, "usage", "--json"}, {f.bin, "acp"}}; !reflect.DeepEqual(ran, want) {
 		t.Fatalf("ran %v, want %v", ran, want)
 	}
 	u := entries[0].Usage
