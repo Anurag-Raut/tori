@@ -17,7 +17,7 @@
 ## Features
 
 - **Three tools, one picker** — manage multiple **Claude Code**, **Codex CLI**, and **Antigravity** (`agy` and T3 Code) accounts side by side.
-- **Live quota and pace bars** — see remaining quota (such as 5-hour and 7-day windows), reset timers, and whether you're ahead or behind pace for saved Claude Code accounts and Codex ChatGPT sign-ins. Codex API keys have no quota to show. Antigravity meters cover the account signed in to `agy`, read with Google's own `agy usage`.
+- **Live quota and pace bars** — see remaining quota (such as 5-hour and 7-day windows), reset timers, and whether you're ahead or behind pace for saved Claude Code accounts and Codex ChatGPT sign-ins. API key rows have no quota meters. Antigravity meters cover the account signed in to `agy`, read with Google's own `agy usage`.
 - **No proxy, no daemon** — Tori swaps your own Claude Code and Codex logins (files and OS keyring entries) only when you ask it to, and swaps Antigravity logins the same way. Saved logins are encrypted. Your tools keep talking directly to their providers.
 - **Interactive TUI + scriptable CLI** — navigate with keyboard or mouse in the Bubble Tea picker, or automate workflows with subcommands and `--json`.
 - **Linux, macOS, and Windows** — a single static Go binary for x64 and arm64, with zero runtime dependencies.
@@ -78,6 +78,18 @@ tori completion fish > ~/.config/fish/completions/tori.fish
 
 Run `tori` and press `a` for the guided add flow. The picker is the main interface; every tool can also be managed from the CLI. For Claude Code and Codex, save each account once and Tori handles switching from there:
 
+### API keys
+
+Press `a`, choose a tool, and pick its API key option. Paste into the masked field and press Enter to save. Select the new row to use it, or select a subscription account to switch back. API usage may incur charges.
+
+| Tool | Hidden CLI prompt | Launch after selecting a row |
+|---|---|---|
+| Claude Code | `tori claude add --api-key` | `tori claude run` |
+| Codex | `tori codex add --api-key` | `tori codex run` |
+| Antigravity CLI | `tori agy add --api-key` | `tori agy run` |
+
+Tori encrypts saved keys and supports multiple API keys per provider (name them with `tori <tool> alias`). Claude and Gemini keys are passed to the CLI at launch — plain `claude` and `agy` cannot read Tori’s vault. Codex uses its own credential store when selected, which can be a plaintext `auth.json` file. For Antigravity, include `agy` when switching back to a Google account. T3-only switches leave CLI billing unchanged.
+
 ### Claude Code
 
 ```bash
@@ -119,6 +131,10 @@ Everything is available in the picker:
 The same actions from the command line:
 
 ```bash
+tori agy billing status   # show the default CLI billing source
+tori agy billing api      # enable separate API billing
+tori agy run              # launch agy with the saved key in API mode
+tori agy billing subscription  # return to Google sign-in
 tori g install            # run Google's official installer (asks first)
 tori g add                # save the logins live on agy, the App and T3 Code (groups them by email)
 tori g add work           # same, and name the account "work"

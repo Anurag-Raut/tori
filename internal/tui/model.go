@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -26,6 +27,8 @@ var (
 )
 
 type rowID struct {
+	launcherKey bool
+	keyID       string
 	providerKey string
 	slotNum     int
 	email       string
@@ -33,6 +36,14 @@ type rowID struct {
 }
 
 func idForRow(r flatRow) rowID {
+	if r.launcherKey {
+		id := rowID{providerKey: r.provider.Key(), launcherKey: true}
+		if r.account != nil {
+			id.keyID = r.account.KeyID
+			id.slotNum = r.account.Number
+		}
+		return id
+	}
 	if r.account == nil {
 		return rowID{providerKey: r.provider.Key(), placeholder: true}
 	}
@@ -44,9 +55,10 @@ func idForRow(r flatRow) rowID {
 }
 
 type flatRow struct {
-	provider provider.Provider
-	account  *provider.AccountEntry // nil for empty or errored tool placeholder
-	loadErr  bool
+	launcherKey bool
+	provider    provider.Provider
+	account     *provider.AccountEntry // nil for empty or errored tool placeholder
+	loadErr     bool
 }
 
 type lineRange struct {
@@ -117,6 +129,7 @@ type clearHeaderMsg struct{ seq int }
 
 // Model is the root Bubble Tea model for the redesigned Tori TUI.
 type Model struct {
+	apiRows   map[string][]provider.AccountEntry
 	env       *provider.Env
 	providers []provider.Provider
 	data      map[string][]provider.AccountEntry
@@ -273,9 +286,20 @@ func (m *Model) currentNow() time.Time {
 	return time.Now()
 }
 
+func (m Model) hasActiveAPIKey(tool string) bool {
+	for _, k := range m.apiRows[tool] {
+		if k.Active {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *Model) loadLocalData() {
+	m.apiRows = map[string][]provider.AccountEntry{}
 	for _, p := range m.providers {
 		m.usageOn[p.Key()] = m.env.IsUsageEnabled(p.Key())
+		m.apiRows[p.Key()] = m.env.LauncherKeys(p.Key())
 		if sp, ok := p.(provider.SignInProvider); ok {
 			m.legacy[p.Key()] = sp.LegacyTokenFiles(m.env)
 		}
@@ -293,10 +317,12 @@ func (m *Model) loadLocalData() {
 func (m Model) shownProviders() []provider.Provider {
 	counts := make(map[string]int, len(m.providers))
 	for _, p := range m.providers {
-		counts[p.Key()] = len(m.data[p.Key()])
+		counts[p.Key()] = len(m.data[p.Key()]) + len(m.apiRows[p.Key()])
 	}
 	return provider.Ordered(m.providers, counts)
 }
+
+var apiLabels = map[string]string{"antigravity": "Gemini API key", "claude": "Anthropic API key", "codex": "OpenAI API key"}
 
 func (m Model) rows() []flatRow {
 	var out []flatRow
@@ -305,14 +331,18 @@ func (m Model) rows() []flatRow {
 			out = append(out, flatRow{provider: p, account: nil, loadErr: true})
 			continue
 		}
-		accts := m.data[p.Key()]
+		accts := provider.WithLauncherKeys(m.data[p.Key()], m.apiRows[p.Key()])
 		if len(accts) == 0 {
 			out = append(out, flatRow{provider: p, account: nil})
 			continue
 		}
 		for i := range accts {
 			a := accts[i]
-			out = append(out, flatRow{provider: p, account: &a})
+			row := flatRow{provider: p, account: &a}
+			if i >= len(m.data[p.Key()]) {
+				row.launcherKey = true
+			}
+			out = append(out, row)
 		}
 	}
 	return out
@@ -322,10 +352,26 @@ func (m Model) selectedIndex(rows []flatRow) int {
 	if len(rows) == 0 {
 		return -1
 	}
+	if m.selectedID.launcherKey {
+		if m.selectedID.keyID != "" {
+			for i, r := range rows {
+				if r.provider.Key() == m.selectedID.providerKey && r.launcherKey && r.account != nil && r.account.KeyID == m.selectedID.keyID {
+					return i
+				}
+			}
+		}
+		if m.selectedID.slotNum > 0 {
+			for i, r := range rows {
+				if r.provider.Key() == m.selectedID.providerKey && r.launcherKey && r.account != nil && r.account.Number == m.selectedID.slotNum {
+					return i
+				}
+			}
+		}
+	}
 	// 1. Exact (provider, email) match for accounts.
 	if !m.selectedID.placeholder && m.selectedID.email != "" {
 		for i, r := range rows {
-			if r.provider.Key() == m.selectedID.providerKey && r.account != nil && r.account.Email == m.selectedID.email {
+			if r.provider.Key() == m.selectedID.providerKey && r.account != nil && r.account.Email == m.selectedID.email && (!isAPIKey(*r.account) || r.account.Number == m.selectedID.slotNum) {
 				return i
 			}
 		}
@@ -779,7 +825,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.loadLocalData()
 		m.reconcileSelection()
 		if msg.ok {
-			cmds := []tea.Cmd{m.setHeaderMsg(msgSuccess, fmt.Sprintf("Switched to %s", msg.email))}
+			notice := fmt.Sprintf("Switched to %s", msg.email)
+			if msg.providerKey == "codex" && msg.email == "OpenAI API key" {
+				notice = "API key selected. Start with tori codex run"
+			}
+			cmds := []tea.Cmd{m.setHeaderMsg(msgSuccess, notice)}
 			if m.usageOn[msg.providerKey] && !m.env.DisableNetwork {
 				cmds = append(cmds, m.startRefresh(msg.providerKey, false)...)
 			}
@@ -848,6 +898,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.handleDialogKey(msg)
 		}
 		return m.handleMainKey(msg)
+	}
+	// Bubble Tea delivers clipboard paste results separately from key presses.
+	if m.dlg.kind == dialogAPIKey {
+		var cmd tea.Cmd
+		m.dlg.keyInput, cmd = m.dlg.keyInput.Update(msg)
+		return m, cmd
 	}
 	return m, nil
 }
@@ -933,6 +989,8 @@ func (m Model) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case key.Matches(msg, m.keys.Quit):
 		return m, tea.Quit
 
+	case msg.String() == "B" && cur >= 0:
+		return m.openKeyInput(rows[cur].provider)
 	case key.Matches(msg, m.keys.Help):
 		m.dlg.close()
 		m.dlg.kind = dialogHelp
@@ -987,7 +1045,20 @@ func (m Model) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if n == 0 || cur < 0 || rows[cur].account == nil {
 			return m, nil
 		}
-		return m.openRemoveDialog(rows[cur].provider, *rows[cur].account), nil
+		r := rows[cur]
+		if r.launcherKey {
+			if r.account.KeyID == "" {
+				cmd := m.setHeaderMsg(msgInfo, "No saved key to remove. Press Enter to manage API mode.")
+				return m, cmd
+			}
+			acctCopy := *r.account
+			m.dlg.close()
+			m.dlg.kind = dialogRemoveAPIKey
+			m.dlg.provider = r.provider
+			m.dlg.account = &acctCopy
+			return m, nil
+		}
+		return m.openRemoveDialog(r.provider, *r.account), nil
 
 	case key.Matches(msg, m.keys.Meters):
 		if n == 0 || cur < 0 {
@@ -1039,7 +1110,55 @@ func (m Model) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m Model) openKeyInput(p provider.Provider) (Model, tea.Cmd) {
+	return m.openKeyInputFor(p, "", "")
+}
+
+func (m Model) openKeyInputFor(p provider.Provider, replaceKeyID, initialAlias string) (Model, tea.Cmd) {
+	m.aliasInput.Blur()
+	m.aliasInput.Reset()
+	m.aliasInput.Placeholder = "optional"
+	m.aliasInput.SetValue(strings.TrimSpace(initialAlias))
+	m.dlg.close()
+	m.dlg.kind = dialogAPIKey
+	m.dlg.provider = p
+	m.dlg.replaceKeyID = replaceKeyID
+	m.dlg.keyField = 0
+	input := textinput.New()
+	input.EchoMode = textinput.EchoPassword
+	input.EchoCharacter = '*'
+	input.Width = 34
+	input.Prompt = ""
+	cmd := input.Focus()
+	m.dlg.keyInput = input
+	return m, cmd
+}
+
 func (m Model) activateRow(row flatRow) (Model, tea.Cmd) {
+	if row.launcherKey {
+		tool := row.provider.Key()
+		if row.account.Active {
+			acctCopy := *row.account
+			m.dlg.close()
+			m.dlg.kind = dialogManageKey
+			m.dlg.provider = row.provider
+			m.dlg.account = &acctCopy
+			return m, nil
+		}
+		if err := m.env.SetAPIKeyActive(tool, row.account.KeyID); err != nil {
+			cmd := m.setHeaderMsg(msgError, err.Error())
+			return m, cmd
+		}
+		m.loadLocalData()
+		m.reconcileSelection()
+		m.syncViewport()
+		launch := "tori " + tool + " run"
+		if tool == "antigravity" {
+			launch = "tori agy run"
+		}
+		cmd := m.setHeaderMsg(msgSuccess, "API key selected. Start with "+launch)
+		return m, cmd
+	}
 	if row.loadErr {
 		m.loadLocalData()
 		m.reconcileSelection()
@@ -1054,10 +1173,10 @@ func (m Model) activateRow(row flatRow) (Model, tea.Cmd) {
 		if signsIn {
 			return m.openSignIn(sp)
 		}
-		// Empty tool -> jump directly to checking status for this tool.
 		m.dlg.close()
+		m.dlg.kind = dialogAddMethod
 		m.dlg.provider = row.provider
-		return m, checkAddStatusCmd(m.env, row.provider, false)
+		return m, nil
 	}
 	if row.account.Active {
 		if signsIn {
@@ -1070,7 +1189,15 @@ func (m Model) activateRow(row flatRow) (Model, tea.Cmd) {
 		num := row.account.Number
 		email := row.account.Email
 		return m.withTargets(sp, "Switch Antigravity to "+email, func(m Model, ids []string) (Model, tea.Cmd) {
-			return m.startAuthFlow(sp, fmt.Sprintf("Switched to %s", email), func(env *provider.Env) error {
+			notice := "Switched to " + email
+			if m.hasActiveAPIKey(sp.Key()) {
+				if len(ids) > 0 && !slices.Contains(ids, provider.TargetAgy) {
+					notice += " on selected targets. agy still uses the API key."
+				} else {
+					notice += ". Restart agy."
+				}
+			}
+			return m.startAuthFlow(sp, notice, func(env *provider.Env) error {
 				env.Targets = ids
 				_, err := provider.Switch(env, sp, fmt.Sprintf("%d", num))
 				return err
@@ -1078,6 +1205,9 @@ func (m Model) activateRow(row flatRow) (Model, tea.Cmd) {
 		})
 	}
 
+	if m.hasActiveAPIKey(row.provider.Key()) {
+		return m, switchCmd(m.env, row.provider, row.account.Number, row.account.Email)
+	}
 	// Optimistic update: move active dot immediately; switchDoneMsg reconciles or rolls back.
 	accts := m.data[row.provider.Key()]
 	updated := make([]provider.AccountEntry, len(accts))
@@ -1160,6 +1290,28 @@ func (m Model) handleDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case dialogAPIKey:
+		if key.Matches(msg, m.keys.Switch) {
+			return m.executeDialogChoice("save-key")
+		}
+		switch msg.Type {
+		case tea.KeyTab, tea.KeyShiftTab, tea.KeyDown, tea.KeyUp:
+			if m.dlg.keyField == 0 {
+				m.dlg.keyField = 1
+				m.dlg.keyInput.Blur()
+				return m, m.aliasInput.Focus()
+			}
+			m.dlg.keyField = 0
+			m.aliasInput.Blur()
+			return m, m.dlg.keyInput.Focus()
+		}
+		var cmd tea.Cmd
+		if m.dlg.keyField == 1 {
+			m.aliasInput, cmd = m.aliasInput.Update(msg)
+			return m, cmd
+		}
+		m.dlg.keyInput, cmd = m.dlg.keyInput.Update(msg)
+		return m, cmd
 	case dialogAddName:
 		return m.handleAddNameKey(msg)
 
@@ -1212,6 +1364,19 @@ func (m Model) executeDialogChoice(id string) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	if id == "edit-key" {
+		replaceID := ""
+		initialAlias := ""
+		if m.dlg.kind == dialogManageKey && m.dlg.account != nil {
+			replaceID = m.dlg.account.KeyID
+			if m.dlg.account.Alias != nil {
+				initialAlias = *m.dlg.account.Alias
+			}
+		} else if m.dlg.kind == dialogAddName {
+			initialAlias = m.aliasInput.Value()
+		}
+		return m.openKeyInputFor(m.dlg.provider, replaceID, initialAlias)
+	}
 	switch m.dlg.kind {
 	case dialogTargets:
 		if tid, ok := strings.CutPrefix(id, "target:"); ok {
@@ -1282,10 +1447,18 @@ func (m Model) executeDialogChoice(id string) (tea.Model, tea.Cmd) {
 					if sp, ok := p.(provider.SignInProvider); ok {
 						return m.openSignIn(sp)
 					}
+					m.dlg.close()
+					m.dlg.kind = dialogAddMethod
 					m.dlg.provider = p
-					return m, checkAddStatusCmd(m.env, p, false)
+					return m, nil
 				}
 			}
+		}
+
+	case dialogAddMethod:
+		if id == "login" && m.dlg.provider != nil {
+			p := m.dlg.provider
+			return m, checkAddStatusCmd(m.env, p, false)
 		}
 
 	case dialogAddAlreadySaved:
@@ -1313,6 +1486,50 @@ func (m Model) executeDialogChoice(id string) (tea.Model, tea.Cmd) {
 			return m, removeAndClearCmd(m.env, p, acct.Number, acct.Email)
 		}
 
+	case dialogAPIKey, dialogRemoveAPIKey, dialogManageKey:
+		p := m.dlg.provider
+		acct := m.dlg.account
+		replaceID := m.dlg.replaceKeyID
+		alias := m.aliasInput.Value()
+		m.aliasInput.Blur()
+		var err error
+		var slot int
+		notice := "API key saved. Select its row to use it."
+		switch id {
+		case "save-key":
+			if replaceID != "" {
+				slot, err = m.env.ReplaceAPIKey(p, replaceID, m.dlg.keyInput.Value(), alias)
+				notice = "API key updated."
+			} else {
+				slot, err = m.env.SaveAPIKeyWithAlias(p, m.dlg.keyInput.Value(), alias)
+			}
+		case "remove":
+			keyID := ""
+			if acct != nil {
+				keyID = acct.KeyID
+			}
+			err = m.env.RemoveAPIKeyByID(p.Key(), keyID)
+			notice = "Saved API key removed"
+		case "subscription":
+			err = m.env.SetAPIActive(p.Key(), false)
+			notice = "API key disabled. Restart the CLI."
+		}
+		m.dlg.close()
+		if err != nil {
+			cmd := m.setHeaderMsg(msgError, err.Error())
+			return m, cmd
+		}
+		m.loadLocalData()
+		if id == "save-key" {
+			m.selectedID = rowID{providerKey: p.Key(), launcherKey: p.Key() != "codex", slotNum: slot}
+		}
+		m.reconcileSelection()
+		m.syncViewport()
+		cmd := m.setHeaderMsg(msgSuccess, notice)
+		if id != "save-key" && p.Key() == "antigravity" && m.usageOn[p.Key()] && !m.env.DisableNetwork {
+			return m, tea.Batch(append(m.startRefresh(p.Key(), true), cmd)...)
+		}
+		return m, cmd
 	case dialogMetersOn:
 		if id == "enable" && m.dlg.provider != nil {
 			p := m.dlg.provider
@@ -1479,7 +1696,7 @@ func (m *Model) syncViewport() {
 		}
 		metersOn := m.usageOn[p.Key()]
 		hasErr := m.errors[p.Key()] != ""
-		accts := m.data[p.Key()]
+		accts := provider.WithLauncherKeys(m.data[p.Key()], m.apiRows[p.Key()])
 
 		lines = append(lines, renderToolHeader(p, metersOn, m.layout, m.theme))
 
@@ -1682,7 +1899,10 @@ func (m Model) adjustFooterHints(hints []footerHint) []footerHint {
 	rows := m.rows()
 	if i := m.selectedIndex(rows); i >= 0 {
 		row := rows[i]
-		if _, signsIn := row.provider.(provider.SignInProvider); signsIn && row.account != nil && row.account.Active {
+		if row.launcherKey {
+			hints = append([]footerHint{{"B", "edit key", "B"}}, hints...)
+		}
+		if _, signsIn := row.provider.(provider.SignInProvider); (signsIn || row.launcherKey) && row.account != nil && row.account.Active {
 			for j := range hints {
 				if hints[j].action == "enter" {
 					hints[j].desc = "manage"

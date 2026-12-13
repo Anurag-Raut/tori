@@ -28,6 +28,7 @@ import (
 
 // ErrPerm indicates an active account's token expired and the official app must refresh it.
 var ErrPerm = errors.New("permission/expired active login")
+var errSkipUsage = errors.New("skip usage")
 
 // UserError represents a user-facing error formatted as "tori: <msg>".
 type UserError struct {
@@ -274,6 +275,7 @@ type AccountEntry struct {
 	Plan   *PlanInfo  `json:"plan"`
 	Usage  *UsageInfo `json:"usage"`
 	Note   string     `json:"-"`
+	KeyID  string     `json:"-"`
 	// SignedIn names the targets where the account is live now (Antigravity).
 	SignedIn []string `json:"-"`
 	// SwitchToCheck is set when the reading is old and Tori can't read this
@@ -417,6 +419,9 @@ func OrderedForEnv(env *Env) []Provider {
 	for _, p := range all {
 		slots, _ := p.Slots(env)
 		counts[p.Key()] = len(slots)
+		if env.LauncherKey(p.Key()) != nil {
+			counts[p.Key()]++
+		}
 	}
 	return Ordered(all, counts)
 }
@@ -476,6 +481,15 @@ func Switch(env *Env, p Provider, ref string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	if key, ok := ResolveLauncherKey(accts, env.LauncherKeys(p.Key()), ref); ok {
+		if len(env.Targets) > 0 && (len(env.Targets) != 1 || env.Targets[0] != TargetAgy) {
+			return nil, Fail("Gemini API keys apply only to agy")
+		}
+		if err := env.SetAPIKeyActive(p.Key(), key.KeyID); err != nil {
+			return nil, err
+		}
+		return []string{fmt.Sprintf("API key selected. Launch with tori %s run.", p.Short())}, nil
+	}
 	if len(accts) == 0 {
 		return nil, Failf("no accounts saved yet (%s)", p.SetupHint())
 	}
@@ -493,6 +507,12 @@ func Switch(env *Env, p Provider, ref string) ([]string, error) {
 		}
 		// A sign-in provider is live on several targets, so it checks each itself.
 		if cur != nil && target.Number == *cur && !signsIn {
+			if p.Key() == "claude" && env.ClaudeAPIActive() {
+				if err := env.SetAPIActive("claude", false); err != nil {
+					return nil, err
+				}
+				return []string{fmt.Sprintf("Switched to slot %d: %s", target.Number, p.Label(target.Number, target.Meta))}, nil
+			}
 			return []string{fmt.Sprintf("Already on slot %d: %s", target.Number, p.Label(target.Number, target.Meta))}, nil
 		}
 	} else {
@@ -513,6 +533,11 @@ func Switch(env *Env, p Provider, ref string) ([]string, error) {
 	extra, err := p.Activate(env, target, accts, cur)
 	if err != nil {
 		return nil, err
+	}
+	if p.Key() == "claude" && env.ClaudeAPIActive() {
+		if err := env.SetAPIActive("claude", false); err != nil {
+			return nil, err
+		}
 	}
 	out := []string{fmt.Sprintf("Switched to slot %d: %s", target.Number, p.Label(target.Number, target.Meta))}
 	out = append(out, extra...)
@@ -540,6 +565,13 @@ func SetAlias(env *Env, p Provider, ref, alias string, unset bool) (string, erro
 	accts, err := p.Slots(env)
 	if err != nil {
 		return "", err
+	}
+	if key, ok := ResolveLauncherKey(accts, env.LauncherKeys(p.Key()), ref); ok && key.KeyID != "" {
+		label, err := env.SetAPIKeyAlias(p.Key(), key.KeyID, alias, unset)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("Slot %d: %s", key.Number, label), nil
 	}
 	slot, err := Resolve(p, ref, accts)
 	if err != nil {
@@ -777,7 +809,7 @@ func UsageForSlot(env *Env, p Provider, slot store.Slot, active bool, ctx any, n
 		if err == nil {
 			cache = UsageCache{Windows: wins, FetchedAt: now}
 			_ = store.WriteJSONAtomic(usagePath, cache, 0o600, false)
-		} else {
+		} else if !errors.Is(err, errSkipUsage) {
 			rawErr := "offline"
 			var he *HTTPError
 			var ue *UsageError
@@ -900,7 +932,9 @@ func Entries(env *Env, p Provider, network, force bool) ([]AccountEntry, *int, e
 			aliasPtr = &a
 		}
 		var planPtr *PlanInfo
-		if s.Meta.Plan != "" && s.Meta.Plan != "API key" {
+		if s.Meta.Plan == "API key" {
+			planPtr = &PlanInfo{Label: "API"}
+		} else if s.Meta.Plan != "" {
 			planPtr = &PlanInfo{Label: s.Meta.Plan}
 		}
 		active := cur != nil && s.Number == *cur
@@ -1161,6 +1195,14 @@ func getMap(m map[string]any, key string) map[string]any {
 	}
 	v, _ := m[key].(map[string]any)
 	return v
+}
+
+// NextSlotNumber places the launcher key after all saved account slots.
+func NextSlotNumber(accts []store.Slot) int {
+	if len(accts) == 0 {
+		return 1
+	}
+	return accts[len(accts)-1].Number + 1
 }
 
 func maxSlotNumber(accts []store.Slot) int {

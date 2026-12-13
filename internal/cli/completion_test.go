@@ -68,8 +68,8 @@ func TestCompleteCommandTree(t *testing.T) {
 	env := forbidNetEnv(t)
 
 	top := []string{"list", "status", "usage", "switch", "completion", "help", "version", "c", "claude", "x", "codex", "g", "antigravity", "agy"}
-	plain := []string{"list", "status", "add", "switch", "remove", "alias", "help"}
-	signIn := append(slices.Clone(plain), "install", "login", "logout", "cleanup", "target")
+	plain := []string{"list", "status", "add", "switch", "remove", "alias", "help", "run"}
+	signIn := append(slices.Clone(plain), "install", "login", "logout", "cleanup", "billing", "target")
 	list := []string{"--no-usage", "--refresh", "--json"}
 	targets := []string{"--agy", "--t3", "--t3=", "--target"}
 	targetsYes := append(slices.Clone(targets), "--yes")
@@ -129,7 +129,7 @@ func TestCompleteCommandTree(t *testing.T) {
 		{[]string{"c", "remove", "--"}, yes},
 		{[]string{"x", "rm", "--"}, yes},
 		{[]string{"c", "switch", "--"}, nil},
-		{[]string{"c", "add", "--"}, nil},
+		{[]string{"c", "add", "--"}, []string{"--api-key"}},
 		{[]string{"c", "add", ""}, nil},
 		{[]string{"c", "status", ""}, nil},
 		{[]string{"c", "alias", "--"}, nil},
@@ -141,7 +141,7 @@ func TestCompleteCommandTree(t *testing.T) {
 		{[]string{"g", "install", "--"}, yes},
 		{[]string{"g", "cleanup", "--"}, yes},
 		{[]string{"g", "remove", "--"}, yes},
-		{[]string{"g", "add", "--"}, targets},
+		{[]string{"g", "add", "--"}, append([]string{"--api-key"}, targets...)},
 		{[]string{"g", "logout", "--"}, targets},
 		{[]string{"g", "login", "--"}, targetsYes},
 		{[]string{"g", "switch", "--"}, targetsYes},

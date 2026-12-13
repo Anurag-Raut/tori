@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -18,6 +19,7 @@ type dialogKind int
 const (
 	dialogNone dialogKind = iota
 	dialogAddPickTool
+	dialogAddMethod
 	dialogAddSignIn
 	dialogAddAlreadySaved
 	dialogAddSave
@@ -27,6 +29,9 @@ const (
 	dialogAccount
 	dialogCleanup
 	dialogRemove
+	dialogAPIKey
+	dialogRemoveAPIKey
+	dialogManageKey
 	dialogMetersOn
 	dialogHelp
 	dialogSignIn
@@ -52,6 +57,9 @@ type dialogRect struct {
 
 // dialogState tracks active modal dialog state.
 type dialogState struct {
+	keyInput       textinput.Model
+	replaceKeyID   string
+	keyField       int
 	kind           dialogKind
 	provider       provider.Provider
 	account        *provider.AccountEntry
@@ -114,6 +122,18 @@ func (m Model) dialogChoices() []dialogChoice {
 		}
 		return out
 
+	case dialogAddMethod:
+		keyLabel := "API key"
+		if m.dlg.provider != nil {
+			if l := apiLabels[m.dlg.provider.Key()]; l != "" {
+				keyLabel = l
+			}
+		}
+		return []dialogChoice{
+			{id: "login", label: "Sign in / save live login"},
+			{id: "edit-key", label: keyLabel},
+		}
+
 	case dialogAddAlreadySaved:
 		slotN := 0
 		if m.dlg.status.ManagedSlot != nil {
@@ -128,6 +148,7 @@ func (m Model) dialogChoices() []dialogChoice {
 		return []dialogChoice{
 			{id: "signin", label: "Sign in with Google"},
 			{id: "save", label: "Already signed in: save the live login"},
+			{id: "edit-key", label: "Gemini API key"},
 		}
 
 	case dialogInstall:
@@ -192,6 +213,10 @@ func (m Model) dialogChoices() []dialogChoice {
 			{id: "cancel", label: "Cancel"},
 		}
 
+	case dialogManageKey:
+		return []dialogChoice{{id: "cancel", label: "Cancel"}, {id: "subscription", label: "Return to subscription"}, {id: "edit-key", label: "Replace saved key"}}
+	case dialogRemoveAPIKey:
+		return []dialogChoice{{id: "cancel", label: "Cancel"}, {id: "remove", label: "Remove saved key", destructive: true}}
 	case dialogMetersOn:
 		// Turn on is default (index 0).
 		return []dialogChoice{
@@ -266,6 +291,16 @@ func (m Model) buildDialog() (string, []dialogHit, dialogRect) {
 	switch m.dlg.kind {
 	case dialogAddPickTool:
 		lines = append(lines, m.theme.dialogTitle.Render("Add account"))
+		lines = append(lines, "")
+		renderChoices(m.dialogChoices())
+		hintLine = renderHint(m.glyphs.keyEnter, "choose", "esc", "cancel")
+
+	case dialogAddMethod:
+		title := "Add account"
+		if m.dlg.provider != nil {
+			title = fmt.Sprintf("Add %s account", m.dlg.provider.Title())
+		}
+		lines = append(lines, m.theme.dialogTitle.Render(title))
 		lines = append(lines, "")
 		renderChoices(m.dialogChoices())
 		hintLine = renderHint(m.glyphs.keyEnter, "choose", "esc", "cancel")
@@ -358,7 +393,7 @@ func (m Model) buildDialog() (string, []dialogHit, dialogRect) {
 		}
 		lines = append(lines, m.theme.dialogTitle.Render(fmt.Sprintf("Add %s account", toolName)))
 		lines = append(lines, "")
-		addWrapped("Name the account, then sign in with Google or save the login that is already live.", m.theme.text)
+		addWrapped("Google logins need a name. API keys do not.", m.theme.text)
 		lines = append(lines, "")
 		lines = append(lines, m.theme.dim.Render("Name  ")+m.aliasInput.View())
 		if m.dlg.needName {
@@ -479,6 +514,40 @@ func (m Model) buildDialog() (string, []dialogHit, dialogRect) {
 		renderChoices(m.dialogChoices())
 		hintLine = renderHint(m.glyphs.keyEnter, "choose", "esc", "cancel")
 
+	case dialogAPIKey:
+		tool := m.dlg.provider.Key()
+		title := "Add " + apiLabels[tool]
+		if m.dlg.replaceKeyID != "" {
+			title = "Replace " + apiLabels[tool]
+		}
+		lines = append(lines, m.theme.dialogTitle.Render(title), "")
+		addWrapped("Paste your key below. Tori encrypts it in the local vault. API usage may incur charges.", m.theme.dim)
+		if tool == "codex" {
+			addWrapped("When selected, Codex may store the active key in plaintext in auth.json.", m.theme.warn)
+		}
+		input := m.dlg.keyInput
+		input.Width = min(input.Width, max(10, innerW-7))
+		alias := m.aliasInput
+		alias.Width = min(alias.Width, max(10, innerW-7))
+		lines = append(lines, "", m.theme.dim.Render("Key   ")+input.View(), m.theme.dim.Render("Alias ")+alias.View())
+		hintLine = renderHint("tab", "field", m.glyphs.keyEnter, "save", "esc", "cancel")
+	case dialogRemoveAPIKey:
+		lines = append(lines, m.theme.dialogTitle.Render("Remove "+apiLabels[m.dlg.provider.Key()]+"?"), "")
+		addWrapped("This disables API mode and deletes only the local copy. The provider key remains valid.", m.theme.dim)
+		lines = append(lines, "")
+		renderChoices(m.dialogChoices())
+		hintLine = renderHint(m.glyphs.keyEnter, "choose", "esc", "cancel")
+	case dialogManageKey:
+		tool := m.dlg.provider.Key()
+		lines = append(lines, m.theme.dialogTitle.Render(apiLabels[tool]), "")
+		launch := "tori claude run"
+		if tool == "antigravity" {
+			launch = "tori agy run"
+		}
+		addWrapped("Selected for "+launch+". API usage may incur charges.", m.theme.dim)
+		lines = append(lines, "")
+		renderChoices(m.dialogChoices())
+		hintLine = renderHint(m.glyphs.keyEnter, "choose", "esc", "cancel")
 	case dialogMetersOn:
 		toolName := ""
 		toolKey := ""

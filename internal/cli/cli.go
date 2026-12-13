@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"runtime"
 	"strings"
 	"time"
@@ -31,8 +32,8 @@ const usageText = `usage: tori [command] [args]
   tori completion bash|zsh|fish   print a shell completion script
   tori help | --version
 
-Per tool: list, status, add [alias], switch <ref>, remove <ref> [--yes], alias <ref> <name|--unset>
-Antigravity: install, login [name], logout, cleanup — see tori g help
+Per tool: list, status, add [alias], add --api-key, run [args...], switch <ref>, remove <ref> [--yes], alias <ref> <name|--unset>
+Antigravity: install, login [name], logout, cleanup, billing — see tori g help
   Targets: --agy, --t3, --t3=<instance>, --target <name> (default: last choice, else all installed)`
 
 // IO configures streams and TTY state for CLI execution.
@@ -145,6 +146,20 @@ func run(env *provider.Env, args []string, version string, ioCfg IO, runTUI func
 		}
 	}
 
+	// Pass provider flags through verbatim, including --ascii.
+	if len(args) >= 2 && args[1] == "run" {
+		if p := provider.Find(args[0]); p != nil {
+			if err := provider.RunCLI(env, p, args[2:]); err != nil {
+				var exit *exec.ExitError
+				if errors.As(err, &exit) {
+					return exit.ExitCode()
+				}
+				fmt.Fprintln(ioCfg.Stderr, "tori:", err)
+				return 1
+			}
+			return 0
+		}
+	}
 	if hasFlag(args, "--ascii") {
 		cloned := *env
 		cloned.ASCII = true
@@ -409,7 +424,7 @@ func cmdTopList(env *provider.Env, rest []string, ioCfg IO) int {
 		force := hasFlag(rest, "--refresh")
 		providersMap := make(map[string]provider.JSONList)
 		for _, p := range provider.OrderedForEnv(env) {
-			entries, cur, err := provider.Entries(env, p, true, force)
+			entries, cur, err := listedAccounts(env, p, force)
 			if err != nil {
 				fmt.Fprintf(ioCfg.Stderr, "tori: %s\n", err.Error())
 				return 1
@@ -440,6 +455,60 @@ func runProvider(env *provider.Env, p provider.Provider, argv []string, ioCfg IO
 	}
 	sub, rest := argv[0], argv[1:]
 
+	if sub == "add" {
+		for _, arg := range rest {
+			if strings.HasPrefix(arg, "--api-key=") {
+				return errors.New("paste the key at the hidden prompt, never as a command argument")
+			}
+		}
+	}
+	if sub == "add" && hasFlag(rest, "--api-key") {
+		if len(rest) != 1 {
+			return errors.New("use add --api-key alone and paste the key at the prompt")
+		}
+		var raw []byte
+		var err error
+		if input, ok := ioCfg.Stdin.(*os.File); ok && term.IsTerminal(input.Fd()) {
+			fmt.Fprintf(ioCfg.Stderr, "%s API key (hidden): ", p.Title())
+			raw, err = term.ReadPassword(input.Fd())
+			fmt.Fprintln(ioCfg.Stderr)
+		} else {
+			raw, err = io.ReadAll(io.LimitReader(ioCfg.Stdin, 8193))
+		}
+		if err != nil {
+			return err
+		}
+		if len(raw) > 8192 {
+			return errors.New("API key too long")
+		}
+		if _, err := env.SaveAPIKey(p, string(raw)); err != nil {
+			return err
+		}
+		fmt.Fprintln(ioCfg.Stdout, "API key saved. Select its row in tori to use it.")
+		return nil
+	}
+	if p.Key() == "antigravity" && sub == "billing" {
+		if len(rest) != 1 {
+			return errors.New("usage: tori agy billing status|subscription|api")
+		}
+		mode, err := provider.AgyBilling(env, rest[0])
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(ioCfg.Stdout, "agy billing:", mode)
+		if mode == "api" {
+			fmt.Fprintln(ioCfg.Stdout, "Separate API billing. Check usage in Google AI Studio.")
+			if env.HasAPIKey("antigravity") {
+				fmt.Fprintln(ioCfg.Stdout, "Use tori agy run to launch with the saved key.")
+			} else if strings.TrimSpace(env.Getenv("GEMINI_API_KEY")) == "" {
+				fmt.Fprintln(ioCfg.Stdout, "GEMINI_API_KEY is missing in this environment.")
+			}
+		}
+		if rest[0] != "status" {
+			fmt.Fprintln(ioCfg.Stdout, "Restart agy to apply.")
+		}
+		return nil
+	}
 	if _, ok := p.(provider.TargetedProvider); ok && (sub == "target" || sub == "targets") {
 		return cmdTarget(env, p, rest, ioCfg)
 	}
@@ -516,6 +585,21 @@ func runProvider(env *provider.Env, p provider.Provider, argv []string, ioCfg IO
 		if err != nil {
 			return err
 		}
+		if key, ok := provider.ResolveLauncherKey(accts, env.LauncherKeys(p.Key()), clean[0]); ok && key.KeyID != "" {
+			ok, err := confirm("Disable and remove the saved "+key.Email+"? [y/N] ", yes, ioCfg)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				fmt.Fprintln(ioCfg.Stdout, "Cancelled.")
+				return nil
+			}
+			if err := env.RemoveAPIKeyByID(p.Key(), key.KeyID); err != nil {
+				return err
+			}
+			fmt.Fprintln(ioCfg.Stdout, "Saved API key removed.")
+			return nil
+		}
 		slot, err := provider.Resolve(p, clean[0], accts)
 		if err != nil {
 			return err
@@ -544,6 +628,12 @@ func runProvider(env *provider.Env, p provider.Provider, argv []string, ioCfg IO
 			for _, s := range accts {
 				if s.Meta.Alias != "" {
 					fmt.Fprintf(ioCfg.Stdout, "%d: %s\n", s.Number, s.Meta.Alias)
+				}
+			}
+			next := provider.NextSlotNumber(accts)
+			for i, k := range env.LauncherKeys(p.Key()) {
+				if k.Alias != nil && *k.Alias != "" {
+					fmt.Fprintf(ioCfg.Stdout, "%d: %s\n", next+i, *k.Alias)
 				}
 			}
 			return nil
@@ -647,11 +737,14 @@ func signInHelp(p provider.SignInProvider) string {
   install              run Google's official agy installer (asks first)
   login [name]         sign in with Google, save as name
   logout               sign out (may cancel the saved login at Google)
+  add --api-key        paste a Gemini API key (hidden)
   add [name]           save the logins live now
   switch <ref>         swap in a saved login (signs in only if none is saved)
   list | status        saved accounts / where the current one is live
   remove <ref>         forget a saved account (--yes skips the question)
   alias <ref> <name>   set a short name (--unset clears)
+  billing status|subscription|api   select agy billing
+  run [args...]        launch agy with the saved key in API mode
   cleanup              delete tokens saved by older versions (asks first)
   target               list, add or remove where logins live (tori %[1]s target help)
 
@@ -662,6 +755,24 @@ e.g. tori %[1]s login work · tori %[1]s switch work --t3 · tori %[1]s cleanup
 %[3]s`, s, p.HelpTitle(), p.SetupText())
 }
 
+// Include launcher keys in text and JSON lists using the same numbers as the picker.
+func listedAccounts(env *provider.Env, p provider.Provider, force bool) ([]provider.AccountEntry, *int, error) {
+	entries, cur, err := provider.Entries(env, p, true, force)
+	if err != nil {
+		return nil, nil, err
+	}
+	keys := env.LauncherKeys(p.Key())
+	entries = provider.WithLauncherKeys(entries, keys)
+	for i := range entries {
+		if entries[i].Active {
+			n := entries[i].Number
+			cur = &n
+			break
+		}
+	}
+	return entries, cur, nil
+}
+
 func printProviderList(env *provider.Env, p provider.Provider, args []string, w io.Writer) error {
 	if hasFlag(args, "--no-usage") {
 		cloned := *env
@@ -669,7 +780,7 @@ func printProviderList(env *provider.Env, p provider.Provider, args []string, w 
 		env = &cloned
 	}
 	force := hasFlag(args, "--refresh")
-	entries, cur, err := provider.Entries(env, p, true, force)
+	entries, cur, err := listedAccounts(env, p, force)
 	if err != nil {
 		return err
 	}
@@ -702,8 +813,13 @@ func printProviderList(env *provider.Env, p provider.Provider, args []string, w 
 		if e.Active {
 			mark = "*"
 		}
-		var meta = accts[i].Meta
-		left := fmt.Sprintf(" %s %d: %s", mark, e.Number, p.Label(e.Number, meta))
+		label := e.Email
+		if i < len(accts) && accts[i].Number == e.Number {
+			label = p.Label(e.Number, accts[i].Meta)
+		} else if e.Alias != nil && *e.Alias != "" {
+			label = fmt.Sprintf("%s [%s]", e.Email, *e.Alias)
+		}
+		left := fmt.Sprintf(" %s %d: %s", mark, e.Number, label)
 		if len(e.SignedIn) > 0 {
 			left += "  (" + strings.Join(e.SignedIn, ", ") + ")"
 		}
@@ -735,6 +851,14 @@ func printProviderList(env *provider.Env, p provider.Provider, args []string, w 
 }
 
 func printProviderStatus(env *provider.Env, p provider.Provider, w io.Writer) error {
+	if key := env.LauncherKey(p.Key()); key != nil && key.Active {
+		label := key.Email
+		if key.Alias != nil && *key.Alias != "" {
+			label = fmt.Sprintf("%s [%s]", key.Email, *key.Alias)
+		}
+		fmt.Fprintf(w, "Selected for tori %s run: %s\n", p.Short(), label)
+		return nil
+	}
 	st, err := p.Status(env)
 	if err != nil {
 		return err
@@ -757,19 +881,21 @@ func printProviderStatus(env *provider.Env, p provider.Provider, w io.Writer) er
 
 func providerHelp(p provider.Provider) string {
 	s := p.Short()
-	return fmt.Sprintf(`usage: tori %s <command> [args]
+	return fmt.Sprintf(`usage: tori %[1]s <command> [args]
 
-%s
+%[2]s
 
-  tori %s list                     list accounts (* = current), with usage if on
+  tori %[1]s list                     list accounts (* = current), with usage if on
                                (--json; with usage meters on: --no-usage hides them,
                                --refresh re-reads now; see `+"`tori usage`"+`)
-  tori %s status                   show the signed-in account
-  tori %s add [alias]              save the account currently signed in
-  tori %s switch                   rotate to the next account
-  tori %s switch <num|email|alias> switch to a specific account
-  tori %s remove <num|email|alias> forget an account (asks first; --yes skips)
-  tori %s alias <ref> <name>       set a short name (--unset to clear)
+  tori %[1]s status                   show the signed-in account
+  tori %[1]s add --api-key           paste an API key (hidden)
+  tori %[1]s run [args...]           launch with the selected account
+  tori %[1]s add [alias]              save the account currently signed in
+  tori %[1]s switch                   rotate to the next account
+  tori %[1]s switch <num|email|alias> switch to a specific account
+  tori %[1]s remove <num|email|alias> forget an account (asks first; --yes skips)
+  tori %[1]s alias <ref> <name>       set a short name (--unset to clear)
 
-%s`, s, p.HelpTitle(), s, s, s, s, s, s, s, p.SetupText())
+%[3]s`, s, p.HelpTitle(), p.SetupText())
 }

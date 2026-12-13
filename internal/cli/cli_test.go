@@ -550,3 +550,156 @@ func TestTargetFlagNeedsName(t *testing.T) {
 		t.Errorf("rc=%d stderr=%q", rc, errOut)
 	}
 }
+
+// TestAgyBilling exercises both directions without a live login or API key.
+func TestAgyBilling(t *testing.T) {
+	env, vars := setupCLIEnv(t, nil)
+	path := filepath.Join(env.Home, ".gemini", "antigravity-cli", "settings.json")
+	if rc, _, _ := runCmd(env, "", false, "agy", "billing", "api"); rc == 0 {
+		t.Fatal("accepted missing key")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("unexpected settings file: %v", err)
+	}
+	vars["GEMINI_API_KEY"] = "test-only-value"
+	if err := store.WriteBytesAtomic(path, []byte(`{"other":9007199254740993}`), 0600, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"api", "subscription"} {
+		if rc, out, stderr := runCmd(env, "", false, "agy", "billing", mode); rc != 0 || strings.Contains(out+stderr, vars["GEMINI_API_KEY"]) {
+			t.Fatalf("failed to safely select %s", mode)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var settings map[string]json.RawMessage
+		if json.Unmarshal(data, &settings) != nil || string(settings["other"]) != "9007199254740993" || strings.Contains(string(data), vars["GEMINI_API_KEY"]) {
+			t.Fatal("unexpected settings")
+		}
+		if mode == "api" && string(settings["modelProvider"]) != `"gemini"` || mode == "subscription" && settings["modelProvider"] != nil {
+			t.Fatalf("incorrect provider for %s", mode)
+		}
+	}
+}
+
+// TestAPIKeyCommands checks the same add, list and explicit switch flow for all tools.
+func TestAPIKeyCommands(t *testing.T) {
+	for _, tool := range []string{"claude", "codex", "agy"} {
+		t.Run(tool, func(t *testing.T) {
+			env, vars := setupCLIEnv(t, nil)
+			env.DisableNetwork = true
+			vars["TORI_AGY_BIN"] = filepath.Join(env.Home, "agy")
+			if err := os.WriteFile(vars["TORI_AGY_BIN"], []byte("stub"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			const secret = "test-key-never-print"
+			if rc, out, stderr := runCmd(env, "", false, tool, "add", "--api-key="+secret); rc == 0 || strings.Contains(out+stderr, secret) {
+				t.Fatal("inline key must be rejected without echoing it")
+			}
+			for _, args := range [][]string{{tool, "add", "--api-key"}, {tool, "list", "--json"}, {tool, "switch", "1"}} {
+				rc, out, stderr := runCmd(env, secret+"\n", false, args...)
+				if rc != 0 || strings.Contains(out+stderr, secret) {
+					t.Fatalf("failed or exposed key for %v", args)
+				}
+				if args[1] == "list" {
+					var result provider.JSONList
+					if err := json.Unmarshal([]byte(out), &result); err != nil || len(result.Accounts) != 1 || result.Accounts[0].Plan == nil || result.Accounts[0].Plan.Label != "API" || result.Accounts[0].Active {
+						t.Fatal("missing API key row")
+					}
+				}
+			}
+			rc, out, _ := runCmd(env, "", false, tool, "list", "--json")
+			var result provider.JSONList
+			if rc != 0 || json.Unmarshal([]byte(out), &result) != nil || len(result.Accounts) != 1 || !result.Accounts[0].Active {
+				t.Fatal("key row not active")
+			}
+			env.ProcEnviron = func() []string {
+				return []string{"PATH=/usr/bin", "ANTHROPIC_API_KEY=from-shell", "OPENAI_API_KEY=from-shell", "GEMINI_API_KEY=from-shell"}
+			}
+			called := false
+			env.RunCommand = func(cmd *exec.Cmd) error {
+				called = true
+				if strings.Contains(strings.Join(cmd.Args, " "), secret) {
+					t.Fatal("key exposed on command line")
+				}
+				want := map[string]string{"claude": "ANTHROPIC_API_KEY", "agy": "GEMINI_API_KEY"}[tool]
+				found := false
+				for _, entry := range cmd.Env {
+					if entry == map[string]string{"claude": "ANTHROPIC_API_KEY", "agy": "GEMINI_API_KEY", "codex": "OPENAI_API_KEY"}[tool]+"=from-shell" {
+						t.Fatal("inherited key can shadow the selected key")
+					}
+					if strings.Contains(entry, secret) {
+						if found || want == "" || entry != want+"="+secret {
+							t.Fatal("key in unexpected environment variable")
+						}
+						found = true
+					}
+				}
+				if found != (want != "") {
+					t.Fatal("wrong launch authentication")
+				}
+				return nil
+			}
+			if rc, _, _ := runCmd(env, "", false, tool, "run"); rc != 0 || !called {
+				t.Fatal("launch failed")
+			}
+			if rc, _, _ := runCmd(env, "", false, tool, "remove", "1", "--yes"); rc != 0 {
+				t.Fatal("remove failed")
+			}
+			if rc, out, _ := runCmd(env, "", false, tool, "list", "--json"); rc != 0 || json.Unmarshal([]byte(out), &result) != nil || len(result.Accounts) != 0 {
+				t.Fatal("removed key still listed")
+			}
+		})
+	}
+}
+
+func TestMultiAPIKeyCLIWorkflow(t *testing.T) {
+	for _, tool := range []string{"claude", "agy"} {
+		t.Run(tool, func(t *testing.T) {
+			env, vars := setupCLIEnv(t, nil)
+			env.DisableNetwork = true
+			vars["TORI_AGY_BIN"] = filepath.Join(env.Home, "agy")
+			if err := os.WriteFile(vars["TORI_AGY_BIN"], []byte("stub"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			const first = "first-secret-fixture"
+			const second = "second-secret-fixture"
+			if rc, _, _ := runCmd(env, first+"\n", false, tool, "add", "--api-key"); rc != 0 {
+				t.Fatal("add first key failed")
+			}
+			if rc, _, _ := runCmd(env, second+"\n", false, tool, "add", "--api-key"); rc != 0 {
+				t.Fatal("add second key failed")
+			}
+			if rc, _, _ := runCmd(env, "", false, tool, "alias", "1", "personal"); rc != 0 {
+				t.Fatal("alias first key failed")
+			}
+			if rc, _, _ := runCmd(env, "", false, tool, "alias", "2", "work"); rc != 0 {
+				t.Fatal("alias second key failed")
+			}
+			if rc, _, _ := runCmd(env, "", false, tool, "switch", "work"); rc != 0 {
+				t.Fatal("switch by alias failed")
+			}
+			var gotVal string
+			env.RunCommand = func(cmd *exec.Cmd) error {
+				wantVar := map[string]string{"claude": "ANTHROPIC_API_KEY", "agy": "GEMINI_API_KEY"}[tool]
+				for _, kv := range cmd.Env {
+					if v, ok := strings.CutPrefix(kv, wantVar+"="); ok {
+						gotVal = v
+					}
+				}
+				return nil
+			}
+			if rc, _, _ := runCmd(env, "", false, tool, "run"); rc != 0 || gotVal != second {
+				t.Fatalf("expected second key injected, got rc=%d match=%v", rc, gotVal == second)
+			}
+			if rc, _, _ := runCmd(env, "", false, tool, "remove", "personal", "--yes"); rc != 0 {
+				t.Fatal("remove by alias failed")
+			}
+			var result provider.JSONList
+			if rc, out, _ := runCmd(env, "", false, tool, "list", "--json"); rc != 0 || json.Unmarshal([]byte(out), &result) != nil || len(result.Accounts) != 1 || !result.Accounts[0].Active || result.Accounts[0].Alias == nil || *result.Accounts[0].Alias != "work" {
+				t.Fatalf("expected remaining active work key, got %s", out)
+			}
+		})
+	}
+}

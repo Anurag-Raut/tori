@@ -407,6 +407,10 @@ func (g *Antigravity) DeleteLegacyTokens(env *Env) (int, error) {
 
 func (g *Antigravity) UsageCtx(_ *Env) any { return nil }
 func (g *Antigravity) Preload(_ *Env, _ store.Slot, cache UsageCache) UsageCache {
+	if cache.LastError == "API usage is available in Google AI Studio" {
+		cache.LastError = ""
+		cache.CooldownUntil = 0
+	}
 	return cache
 }
 
@@ -472,6 +476,9 @@ func (g *Antigravity) CanFetchUsage(env *Env, slot store.Slot, active bool) bool
 	if _, installed := g.binary(env); !installed {
 		return false
 	}
+	if mode, err := AgyBilling(env, "status"); err != nil || mode == "api" {
+		return false
+	}
 	_, ok := g.liveAgyForSlot(env, slot, false)
 	return ok
 }
@@ -528,6 +535,7 @@ func (g *Antigravity) parseSummary(data map[string]any) []Window {
 		entry Window
 	}
 	byWin := map[string][]bucketItem{"5h": nil, "weekly": nil}
+	disabledWin := map[string]bool{}
 	for _, rg := range rawGroups {
 		gm, ok := rg.(map[string]any)
 		if !ok {
@@ -539,11 +547,12 @@ func (g *Antigravity) parseSummary(data map[string]any) []Window {
 			if !ok {
 				continue
 			}
-			if disabled, _ := b["disabled"].(bool); disabled {
-				continue
-			}
 			win := getString(b, "window")
 			if win != "5h" && win != "weekly" {
+				continue
+			}
+			if disabled, _ := b["disabled"].(bool); disabled {
+				disabledWin[win] = true
 				continue
 			}
 			if entry, ok := agyQuotaEntry(b); ok {
@@ -585,7 +594,12 @@ func (g *Antigravity) parseSummary(data map[string]any) []Window {
 		return &best
 	}
 
-	return agyAsWindows(pick("5h", "gemini-5h"), pick("weekly", "gemini-weekly"))
+	five := pick("5h", "gemini-5h")
+	seven := pick("weekly", "gemini-weekly")
+	if five == nil && seven != nil && seven.Pct >= 100 && disabledWin["5h"] {
+		five = &Window{Pct: 100}
+	}
+	return agyAsWindows(five, seven)
 }
 
 // Fetch reads quota for slot by running Google's own `agy usage --json`.

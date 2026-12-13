@@ -41,6 +41,27 @@ func TestParseAgyUsageOutput(t *testing.T) {
 			t.Errorf("%q: got %+v, want nothing", raw, got)
 		}
 	}
+
+	exhaustedWeekly := `{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[` +
+		`{"id":"gemini-weekly","window":"weekly","remaining_fraction":0,"reset_time":"2026-12-13T17:01:49Z"},` +
+		`{"id":"gemini-5h","window":"5h","disabled":true,"remaining_fraction":1}]}]}}}`
+	wantExhausted := []Window{
+		{Label: "5h", Pct: 100},
+		{Label: "7d", Pct: 100, ResetsAt: "2026-12-13T17:01:49Z"},
+	}
+	if got := parseAgyUsageOutput([]byte(exhaustedWeekly)); !reflect.DeepEqual(got, wantExhausted) {
+		t.Errorf("exhausted weekly: got %+v, want %+v", got, wantExhausted)
+	}
+
+	disabledOnly := `{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[` +
+		`{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.5,"reset_time":"2026-12-13T17:01:49Z"},` +
+		`{"id":"gemini-5h","window":"5h","disabled":true,"remaining_fraction":1}]}]}}}`
+	wantDisabledOnly := []Window{
+		{Label: "7d", Pct: 50, ResetsAt: "2026-12-13T17:01:49Z"},
+	}
+	if got := parseAgyUsageOutput([]byte(disabledOnly)); !reflect.DeepEqual(got, wantDisabledOnly) {
+		t.Errorf("disabled 5h with remaining weekly: got %+v, want %+v", got, wantDisabledOnly)
+	}
 }
 
 // expiredAgyFixture has one saved account signed in to agy whose access token
@@ -129,5 +150,30 @@ func TestAntigravityAgyUsageDroppedAfterAccountChange(t *testing.T) {
 	var ue *UsageError
 	if !errors.As(err, &ue) || ue.Text != "another account is signed in" {
 		t.Fatalf("err = %v, want another account", err)
+	}
+}
+
+func TestAntigravityAgyUsageSkippedInAPIMode(t *testing.T) {
+	f, _ := expiredAgyFixture(t)
+	g := &Antigravity{}
+	if _, err := f.env.SaveAPIKey(g, "fixture-gemini-key"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.env.SetAPIActive("antigravity", true); err != nil {
+		t.Fatal(err)
+	}
+	slots, err := g.Slots(f.env)
+	if err != nil || len(slots) != 1 {
+		t.Fatalf("slots %v err=%v", slots, err)
+	}
+	if _, err := g.Fetch(f.env, slots[0], false, nil); !errors.Is(err, errSkipUsage) {
+		t.Fatalf("err = %v, want errSkipUsage", err)
+	}
+	cleaned := g.Preload(f.env, slots[0], UsageCache{
+		LastError:     "API usage is available in Google AI Studio",
+		CooldownUntil: 9999999999,
+	})
+	if cleaned.LastError != "" || cleaned.CooldownUntil != 0 {
+		t.Fatalf("expected stale API error cleared, got %+v", cleaned)
 	}
 }

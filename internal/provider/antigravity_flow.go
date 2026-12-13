@@ -175,6 +175,25 @@ func (g *Antigravity) warnIfRunning(env *Env, t Target) {
 	}
 }
 
+// Restore subscription mode only after the default agy login succeeds.
+func restoreAgySubscription(env *Env, t Target, dir string) error {
+	if t.ID != TargetAgy {
+		return nil
+	}
+	mode, err := AgyBilling(env, "status")
+	if err != nil {
+		return fmt.Errorf("Google login selected but cannot verify agy billing: %w", err)
+	}
+	if mode != "api" {
+		return nil
+	}
+	if err := env.SetAPIActive("antigravity", false); err != nil {
+		return fmt.Errorf("Google login selected but cannot restore subscription: %w", err)
+	}
+	ClearUsageCooldown(dir)
+	return nil
+}
+
 // Login signs in with Google and saves the login. A name saves the account
 // under it, or selects a saved one.
 func (g *Antigravity) Login(env *Env, name string) ([]string, error) {
@@ -211,6 +230,9 @@ func (g *Antigravity) Login(env *Env, name string) ([]string, error) {
 					err = g.writeLive(env, t, l.raw, prior)
 				}
 				if err == nil {
+					if err := restoreAgySubscription(env, t, slot.Dir); err != nil {
+						return out, err
+					}
 					forced = &slot
 					out = append(out, lines...)
 					out = append(out, restartNote(t))
@@ -355,7 +377,14 @@ func (g *Antigravity) Activate(env *Env, slot store.Slot, accts []store.Slot, _ 
 		}
 		if hasLive {
 			if m := matchSlot(accts, prior); m != nil && m.Number == slot.Number {
+				if err := restoreAgySubscription(env, t, cur.Dir); err != nil {
+					return out, err
+				}
 				out = append(out, fmt.Sprintf("%s already uses this login.", t.Short))
+				if t.ID == TargetAgy {
+					out = append(out, restartNote(t))
+					g.warnIfRunning(env, t)
+				}
 				continue
 			}
 		}
@@ -392,6 +421,9 @@ func (g *Antigravity) Activate(env *Env, slot store.Slot, accts []store.Slot, _ 
 			}
 			signInDone(env, max(total, step), t)
 		}
+		if err := restoreAgySubscription(env, t, cur.Dir); err != nil {
+			return out, err
+		}
 		ClearUsageCooldown(cur.Dir)
 		out = append(out, restartNote(t))
 		g.warnIfRunning(env, t)
@@ -418,6 +450,9 @@ func (g *Antigravity) Status(env *Env) (StatusInfo, error) {
 	}
 	cur := g.Current(env, accts)
 	if cur == nil {
+		if mode, _ := AgyBilling(env, "status"); mode == "api" {
+			return StatusInfo{Message: "agy uses the Gemini API key."}, nil
+		}
 		return StatusInfo{Message: "No saved account is live. Run `tori g add` to save the login that is signed in."}, nil
 	}
 	var label string

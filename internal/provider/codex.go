@@ -343,7 +343,7 @@ func (x *Codex) NameOf(n int, m store.Meta) string {
 		return m.Email
 	}
 	if x.isKeySlot(m) {
-		return "API key"
+		return "OpenAI API key"
 	}
 	return fmt.Sprintf("account-%d", n)
 }
@@ -529,13 +529,19 @@ func (x *Codex) Add(env *Env, args []string) ([]string, error) {
 		}
 		return nil, Fail("not logged in to Codex. Run `codex login`, then try again.")
 	}
+	_, out, err := x.saveAccount(env, live, args)
+	return out, err
+}
+
+// saveAccount updates an existing identity or appends a new encrypted slot.
+func (x *Codex) saveAccount(env *Env, live map[string]any, args []string) (int, []string, error) {
 	acct, email, plan := x.identity(live)
 	if acct == "" {
-		return nil, Fail("could not identify the signed-in account (no account_id).")
+		return 0, nil, Fail("could not identify the signed-in account (no account_id).")
 	}
 	accts, err := x.Slots(env)
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	if n := x.matchSlot(accts, live); n != nil {
 		for _, s := range accts {
@@ -551,10 +557,10 @@ func (x *Codex) Add(env *Env, args []string) ([]string, error) {
 					s.Meta.Alias = args[0]
 				}
 				if err := x.saveSlot(env, s.Dir, live, &s.Meta); err != nil {
-					return nil, err
+					return 0, nil, err
 				}
 				ClearUsageCooldown(s.Dir)
-				return []string{fmt.Sprintf("Updated slot %d: %s", s.Number, x.Label(s.Number, s.Meta))}, nil
+				return s.Number, []string{fmt.Sprintf("Updated slot %d: %s", s.Number, x.Label(s.Number, s.Meta))}, nil
 			}
 		}
 	}
@@ -570,12 +576,15 @@ func (x *Codex) Add(env *Env, args []string) ([]string, error) {
 	}
 	dir := store.SlotDir(env.Root, x.Key(), n)
 	if err := x.saveSlot(env, dir, live, &meta); err != nil {
-		return nil, err
+		return 0, nil, err
 	}
-	return []string{fmt.Sprintf("Added slot %d: %s", n, x.Label(n, meta))}, nil
+	return n, []string{fmt.Sprintf("Added slot %d: %s", n, x.Label(n, meta))}, nil
 }
 
 func (x *Codex) Activate(env *Env, slot store.Slot, accts []store.Slot, cur *int) ([]string, error) {
+	if x.isKeySlot(slot.Meta) && x.credStoreMode(env) == "ephemeral" {
+		return nil, Fail("Codex cannot persist an API key with ephemeral credential storage")
+	}
 	if x.readLive(env) != nil && cur == nil {
 		env.warn("the current login isn't saved; run `tori x add` first to keep it.")
 	}
