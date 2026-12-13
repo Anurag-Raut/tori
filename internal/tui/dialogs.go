@@ -28,9 +28,9 @@ const (
 	dialogAccount
 	dialogCleanup
 	dialogRemove
-	dialogGeminiKey
-	dialogRemoveGeminiKey
-	dialogBilling
+	dialogAPIKey
+	dialogRemoveAPIKey
+	dialogManageKey
 	dialogMetersOn
 	dialogHelp
 	dialogSignIn
@@ -117,6 +117,9 @@ func (m Model) dialogChoices() []dialogChoice {
 				toolIconKey: p.Key(),
 			})
 		}
+		for _, p := range m.providers {
+			out = append(out, dialogChoice{id: "key:" + p.Key(), label: apiLabels[p.Key()], toolIconKey: p.Key()})
+		}
 		return out
 
 	case dialogAddAlreadySaved:
@@ -198,13 +201,9 @@ func (m Model) dialogChoices() []dialogChoice {
 			{id: "cancel", label: "Cancel"},
 		}
 
-	case dialogBilling:
-		choices := []dialogChoice{{id: "subscription", label: "Google subscription"}, {id: "api", label: "Gemini API key"}, {id: "edit-key", label: "Add or replace Gemini API key"}}
-		if m.savedGeminiKey {
-			choices = append(choices, dialogChoice{id: "remove-key", label: "Remove saved key", destructive: true})
-		}
-		return append(choices, dialogChoice{id: "cancel", label: "Cancel"})
-	case dialogRemoveGeminiKey:
+	case dialogManageKey:
+		return []dialogChoice{{id: "cancel", label: "Cancel"}, {id: "subscription", label: "Return to subscription"}, {id: "edit-key", label: "Replace saved key"}}
+	case dialogRemoveAPIKey:
 		return []dialogChoice{{id: "cancel", label: "Cancel"}, {id: "remove", label: "Remove saved key", destructive: true}}
 	case dialogMetersOn:
 		// Turn on is default (index 0).
@@ -493,29 +492,34 @@ func (m Model) buildDialog() (string, []dialogHit, dialogRect) {
 		renderChoices(m.dialogChoices())
 		hintLine = renderHint(m.glyphs.keyEnter, "choose", "esc", "cancel")
 
-	case dialogGeminiKey:
-		title := "Save Gemini API key"
-		if m.savedGeminiKey {
-			title = "Replace saved Gemini API key"
+	case dialogAPIKey:
+		tool := m.dlg.provider.Key()
+		title := "Save " + apiLabels[tool]
+		if m.env.HasAPIKey(tool) {
+			title = "Replace " + apiLabels[tool]
 		}
 		lines = append(lines, m.theme.dialogTitle.Render(title), "")
-		addWrapped("Paste your key below. Tori encrypts it in the local vault. Saving does not change billing.", m.theme.dim)
-		lines = append(lines, "", m.dlg.keyInput.View())
+		addWrapped("Paste your key below. Tori encrypts it in the local vault. API usage may incur charges.", m.theme.dim)
+		if tool == "codex" {
+			addWrapped("When selected, Codex may store the active key in plaintext in auth.json.", m.theme.warn)
+		}
+		input := m.dlg.keyInput
+		input.Width = min(input.Width, innerW-1)
+		lines = append(lines, "", input.View())
 		hintLine = renderHint(m.glyphs.keyEnter, "save", "esc", "cancel")
-	case dialogRemoveGeminiKey:
-		lines = append(lines, m.theme.dialogTitle.Render("Remove saved Gemini API key?"), "")
-		addWrapped("This deletes the local copy only. It does not revoke the key in Google AI Studio.", m.theme.dim)
+	case dialogRemoveAPIKey:
+		lines = append(lines, m.theme.dialogTitle.Render("Remove "+apiLabels[m.dlg.provider.Key()]+"?"), "")
+		addWrapped("This disables API mode and deletes only the local copy. The provider key remains valid.", m.theme.dim)
 		renderChoices(m.dialogChoices())
 		hintLine = renderHint(m.glyphs.keyEnter, "choose", "esc", "cancel")
-	case dialogBilling:
-		lines = append(lines, m.theme.dialogTitle.Render("agy CLI billing · "+m.agyBilling), "")
-		addWrapped("Applies to all default agy CLI sessions after restart. API usage is billed separately and tracked in Google AI Studio.", m.theme.dim)
-		if m.savedGeminiKey {
-			addWrapped("Use tori agy run for the saved key. Plain agy requires GEMINI_API_KEY in your shell.", m.theme.warn)
-		} else if m.env.Getenv("GEMINI_API_KEY") == "" {
-			addWrapped("Add a key below before enabling API billing.", m.theme.warn)
+	case dialogManageKey:
+		tool := m.dlg.provider.Key()
+		lines = append(lines, m.theme.dialogTitle.Render(apiLabels[tool]), "")
+		launch := "tori claude run"
+		if tool == "antigravity" {
+			launch = "tori agy run"
 		}
-		lines = append(lines, "")
+		addWrapped("Selected for "+launch+". API usage may incur charges.", m.theme.dim)
 		renderChoices(m.dialogChoices())
 		hintLine = renderHint(m.glyphs.keyEnter, "choose", "esc", "cancel")
 	case dialogMetersOn:

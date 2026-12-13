@@ -582,3 +582,66 @@ func TestAgyBilling(t *testing.T) {
 		}
 	}
 }
+
+// TestAPIKeyCommands checks the same add, list and explicit switch flow for all tools.
+func TestAPIKeyCommands(t *testing.T) {
+	for _, tool := range []string{"claude", "codex", "agy"} {
+		t.Run(tool, func(t *testing.T) {
+			env, vars := setupCLIEnv(t, nil)
+			env.DisableNetwork = true
+			vars["TORI_AGY_BIN"] = filepath.Join(env.Home, "agy")
+			if err := os.WriteFile(vars["TORI_AGY_BIN"], []byte("stub"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			const secret = "test-key-never-print"
+			for _, args := range [][]string{{tool, "add", "--api-key"}, {tool, "list", "--json"}, {tool, "switch", "1"}} {
+				rc, out, stderr := runCmd(env, secret+"\n", false, args...)
+				if rc != 0 || strings.Contains(out+stderr, secret) {
+					t.Fatalf("failed or exposed key for %v", args)
+				}
+				if args[1] == "list" {
+					var result provider.JSONList
+					if err := json.Unmarshal([]byte(out), &result); err != nil || len(result.Accounts) != 1 || result.Accounts[0].Plan == nil || result.Accounts[0].Plan.Label != "API" || result.Accounts[0].Active {
+						t.Fatal("missing API key row")
+					}
+				}
+			}
+			rc, out, _ := runCmd(env, "", false, tool, "list", "--json")
+			var result provider.JSONList
+			if rc != 0 || json.Unmarshal([]byte(out), &result) != nil || len(result.Accounts) != 1 || !result.Accounts[0].Active {
+				t.Fatal("key row not active")
+			}
+			env.ProcEnviron = func() []string { return []string{"PATH=/usr/bin"} }
+			called := false
+			env.RunCommand = func(cmd *exec.Cmd) error {
+				called = true
+				if strings.Contains(strings.Join(cmd.Args, " "), secret) {
+					t.Fatal("key exposed on command line")
+				}
+				want := map[string]string{"claude": "ANTHROPIC_API_KEY", "agy": "GEMINI_API_KEY"}[tool]
+				found := false
+				for _, entry := range cmd.Env {
+					if strings.Contains(entry, secret) {
+						if found || want == "" || entry != want+"="+secret {
+							t.Fatal("key in unexpected environment variable")
+						}
+						found = true
+					}
+				}
+				if found != (want != "") {
+					t.Fatal("wrong launch authentication")
+				}
+				return nil
+			}
+			if rc, _, _ := runCmd(env, "", false, tool, "run"); rc != 0 || !called {
+				t.Fatal("launch failed")
+			}
+			if rc, _, _ := runCmd(env, "", false, tool, "remove", "1", "--yes"); rc != 0 {
+				t.Fatal("remove failed")
+			}
+			if rc, out, _ := runCmd(env, "", false, tool, "list", "--json"); rc != 0 || json.Unmarshal([]byte(out), &result) != nil || len(result.Accounts) != 0 {
+				t.Fatal("removed key still listed")
+			}
+		})
+	}
+}

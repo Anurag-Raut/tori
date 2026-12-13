@@ -472,6 +472,9 @@ func (g *Antigravity) CanFetchUsage(env *Env, slot store.Slot, active bool) bool
 	if _, installed := g.binary(env); !installed {
 		return false
 	}
+	if mode, err := AgyBilling(env, "status"); err != nil || mode == "api" {
+		return false
+	}
 	_, ok := g.liveAgyForSlot(env, slot, false)
 	return ok
 }

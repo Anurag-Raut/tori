@@ -89,17 +89,17 @@ var (
 	providerCommands = []commandSpec{
 		{name: "list", desc: "list saved accounts", flags: listFlags},
 		{name: "status", desc: "show the current account"},
-		{name: "add", desc: "save the current login", targetFlags: targetFlags},
+		{name: "add", desc: "save the current login", flags: []candidate{{"--api-key", "paste an API key"}}, targetFlags: targetFlags},
 		{name: "switch", desc: "switch accounts", targetFlags: targetYesFlags, takesAccount: true},
 		{name: "remove", desc: "forget a saved account", flags: []candidate{yesFlag}, takesAccount: true},
 		// alias offers --unset only once it has an account; see providerCompletions.
 		{name: "alias", desc: "set a short name", takesAccount: true},
 		{name: "help", desc: "show help"},
+		{name: "run", desc: "launch with selected account"},
 		{name: "install", desc: "install agy", flags: []candidate{yesFlag}, signInOnly: true},
 		{name: "login", desc: "sign in and save the login", targetFlags: targetYesFlags, signInOnly: true},
 		{name: "logout", desc: "sign out", targetFlags: targetFlags, signInOnly: true},
 		{name: "cleanup", desc: "delete old token files", flags: []candidate{yesFlag}, signInOnly: true},
-		{name: "run", desc: "launch agy", signInOnly: true},
 		{name: "billing", desc: "choose agy billing", signInOnly: true},
 		{name: "target", desc: "manage where logins live", targetedOnly: true},
 	}
@@ -513,7 +513,7 @@ func providerCompletions(env *provider.Env, p provider.Provider, pos []string) (
 			flags = append(flags, unsetFlag)
 		}
 		if c.takesAccount && after == 0 {
-			args = accountCompletions(env, p)
+			args = accountCompletions(env, p, name)
 		}
 		break
 	}
@@ -553,7 +553,7 @@ func targetCompletions(env *provider.Env, pos []string) (args, flags []candidate
 
 // accountCompletions offers every reference provider.Resolve accepts for p's
 // saved accounts: slot number, alias and email.
-func accountCompletions(env *provider.Env, p provider.Provider) []candidate {
+func accountCompletions(env *provider.Env, p provider.Provider, command string) []candidate {
 	slots, err := p.Slots(env)
 	if err != nil {
 		return nil
@@ -569,6 +569,11 @@ func accountCompletions(env *provider.Env, p provider.Provider) []candidate {
 			}
 			seen[ref] = true
 			out = append(out, candidate{ref, label})
+		}
+	}
+	if command == "switch" || command == "remove" {
+		if k := env.LauncherKey(p.Key()); k != nil && (command == "switch" || env.HasAPIKey(p.Key())) {
+			out = append(out, candidate{strconv.Itoa(provider.NextSlotNumber(slots)), k.Email})
 		}
 	}
 	return out

@@ -26,7 +26,7 @@ var (
 )
 
 type rowID struct {
-	billing     string
+	launcherKey bool
 	providerKey string
 	slotNum     int
 	email       string
@@ -34,8 +34,8 @@ type rowID struct {
 }
 
 func idForRow(r flatRow) rowID {
-	if r.billing != "" {
-		return rowID{providerKey: r.provider.Key(), billing: r.billing}
+	if r.launcherKey {
+		return rowID{providerKey: r.provider.Key(), launcherKey: r.launcherKey}
 	}
 	if r.account == nil {
 		return rowID{providerKey: r.provider.Key(), placeholder: true}
@@ -48,10 +48,10 @@ func idForRow(r flatRow) rowID {
 }
 
 type flatRow struct {
-	billing  string
-	provider provider.Provider
-	account  *provider.AccountEntry // nil for empty or errored tool placeholder
-	loadErr  bool
+	launcherKey bool
+	provider    provider.Provider
+	account     *provider.AccountEntry // nil for empty or errored tool placeholder
+	loadErr     bool
 }
 
 type lineRange struct {
@@ -122,13 +122,12 @@ type clearHeaderMsg struct{ seq int }
 
 // Model is the root Bubble Tea model for the redesigned Tori TUI.
 type Model struct {
-	agyBilling     string
-	savedGeminiKey bool
-	env            *provider.Env
-	providers      []provider.Provider
-	data           map[string][]provider.AccountEntry
-	errors         map[string]string
-	usageOn        map[string]bool
+	apiRows   map[string]*provider.AccountEntry
+	env       *provider.Env
+	providers []provider.Provider
+	data      map[string][]provider.AccountEntry
+	errors    map[string]string
+	usageOn   map[string]bool
 
 	selectedID rowID
 	hoverID    *rowID
@@ -280,18 +279,12 @@ func (m *Model) currentNow() time.Time {
 	return time.Now()
 }
 
+// Reload account slots and the separate launcher preferences for API keys.
 func (m *Model) loadLocalData() {
+	m.apiRows = map[string]*provider.AccountEntry{}
 	for _, p := range m.providers {
 		m.usageOn[p.Key()] = m.env.IsUsageEnabled(p.Key())
-		if p.Key() == "antigravity" {
-			m.savedGeminiKey = m.env.HasGeminiKey()
-			mode, err := provider.AgyBilling(m.env, "status")
-			if err != nil {
-				m.agyBilling = "unknown"
-			} else {
-				m.agyBilling = mode
-			}
-		}
+		m.apiRows[p.Key()] = m.env.LauncherKey(p.Key())
 		if sp, ok := p.(provider.SignInProvider); ok {
 			m.legacy[p.Key()] = sp.LegacyTokenFiles(m.env)
 		}
@@ -310,28 +303,34 @@ func (m Model) shownProviders() []provider.Provider {
 	counts := make(map[string]int, len(m.providers))
 	for _, p := range m.providers {
 		counts[p.Key()] = len(m.data[p.Key()])
+		if m.apiRows[p.Key()] != nil {
+			counts[p.Key()]++
+		}
 	}
 	return provider.Ordered(m.providers, counts)
 }
 
+var apiLabels = map[string]string{"antigravity": "Gemini API key", "claude": "Anthropic API key", "codex": "OpenAI API key"}
+
 func (m Model) rows() []flatRow {
 	var out []flatRow
 	for _, p := range m.shownProviders() {
-		if p.Key() == "antigravity" && (m.savedGeminiKey || m.agyBilling == "api" || m.agyBilling == "unknown" || (m.env != nil && m.env.Getenv("GEMINI_API_KEY") != "")) {
-			out = append(out, flatRow{provider: p, billing: "subscription"}, flatRow{provider: p, billing: "api"})
-		}
 		if m.errors[p.Key()] != "" {
 			out = append(out, flatRow{provider: p, account: nil, loadErr: true})
 			continue
 		}
-		accts := m.data[p.Key()]
+		accts := provider.WithLauncherKey(m.data[p.Key()], m.apiRows[p.Key()])
 		if len(accts) == 0 {
 			out = append(out, flatRow{provider: p, account: nil})
 			continue
 		}
 		for i := range accts {
 			a := accts[i]
-			out = append(out, flatRow{provider: p, account: &a})
+			row := flatRow{provider: p, account: &a}
+			if i >= len(m.data[p.Key()]) {
+				row.launcherKey = true
+			}
+			out = append(out, row)
 		}
 	}
 	return out
@@ -341,9 +340,9 @@ func (m Model) selectedIndex(rows []flatRow) int {
 	if len(rows) == 0 {
 		return -1
 	}
-	if m.selectedID.billing != "" {
+	if m.selectedID.launcherKey {
 		for i, r := range rows {
-			if r.billing == m.selectedID.billing {
+			if r.provider.Key() == m.selectedID.providerKey && r.launcherKey {
 				return i
 			}
 		}
@@ -351,7 +350,7 @@ func (m Model) selectedIndex(rows []flatRow) int {
 	// 1. Exact (provider, email) match for accounts.
 	if !m.selectedID.placeholder && m.selectedID.email != "" {
 		for i, r := range rows {
-			if r.provider.Key() == m.selectedID.providerKey && r.account != nil && r.account.Email == m.selectedID.email {
+			if r.provider.Key() == m.selectedID.providerKey && r.account != nil && r.account.Email == m.selectedID.email && (!isAPIKey(*r.account) || r.account.Number == m.selectedID.slotNum) {
 				return i
 			}
 		}
@@ -805,7 +804,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.loadLocalData()
 		m.reconcileSelection()
 		if msg.ok {
-			cmds := []tea.Cmd{m.setHeaderMsg(msgSuccess, fmt.Sprintf("Switched to %s", msg.email))}
+			notice := fmt.Sprintf("Switched to %s", msg.email)
+			if msg.providerKey == "codex" && msg.email == "OpenAI API key" {
+				notice = "API key selected. Start with tori codex run"
+			}
+			cmds := []tea.Cmd{m.setHeaderMsg(msgSuccess, notice)}
 			if m.usageOn[msg.providerKey] && !m.env.DisableNetwork {
 				cmds = append(cmds, m.startRefresh(msg.providerKey, false)...)
 			}
@@ -876,7 +879,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleMainKey(msg)
 	}
 	// Bubble Tea delivers clipboard paste results separately from key presses.
-	if m.dlg.kind == dialogGeminiKey {
+	if m.dlg.kind == dialogAPIKey {
 		var cmd tea.Cmd
 		m.dlg.keyInput, cmd = m.dlg.keyInput.Update(msg)
 		return m, cmd
@@ -965,8 +968,8 @@ func (m Model) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case key.Matches(msg, m.keys.Quit):
 		return m, tea.Quit
 
-	case msg.String() == "B" && cur >= 0 && rows[cur].provider.Key() == "antigravity":
-		return m.openBilling("")
+	case msg.String() == "B" && cur >= 0:
+		return m.openKeyInput(rows[cur].provider)
 	case key.Matches(msg, m.keys.Help):
 		m.dlg.close()
 		m.dlg.kind = dialogHelp
@@ -1021,7 +1024,23 @@ func (m Model) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if n == 0 || cur < 0 || rows[cur].account == nil {
 			return m, nil
 		}
-		return m.openRemoveDialog(rows[cur].provider, *rows[cur].account), nil
+		r := rows[cur]
+		if r.launcherKey {
+			if !m.env.HasAPIKey(r.provider.Key()) {
+				cmd := m.setHeaderMsg(msgInfo, "No saved key. Unset GEMINI_API_KEY in your shell.")
+				return m, cmd
+			}
+			m.dlg.close()
+			m.dlg.kind = dialogRemoveAPIKey
+			m.dlg.provider = r.provider
+			return m, nil
+		}
+		for _, a := range m.data[r.provider.Key()] {
+			if a.Number == r.account.Number {
+				return m.openRemoveDialog(r.provider, a), nil
+			}
+		}
+		return m, nil
 
 	case key.Matches(msg, m.keys.Meters):
 		if n == 0 || cur < 0 {
@@ -1073,25 +1092,45 @@ func (m Model) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// Read the current setting again before asking the user to confirm a billing choice.
-func (m Model) openBilling(choice string) (Model, tea.Cmd) {
-	mode, err := provider.AgyBilling(m.env, "status")
-	if err != nil {
-		cmd := m.setHeaderMsg(msgError, err.Error())
-		return m, cmd
-	}
-	m.agyBilling = mode
+// Keep pasted credentials in a dedicated masked input that is dropped on close.
+func (m Model) openKeyInput(p provider.Provider) (Model, tea.Cmd) {
+	m.aliasInput.Blur()
 	m.dlg.close()
-	m.dlg.kind = dialogBilling
-	if choice == "api" || (choice == "" && mode == "api") {
-		m.dlg.cursor = 1
-	}
-	return m, nil
+	m.dlg.kind = dialogAPIKey
+	m.dlg.provider = p
+	input := textinput.New()
+	input.EchoMode = textinput.EchoPassword
+	input.EchoCharacter = '*'
+	input.Width = 34
+	input.Prompt = ""
+	cmd := input.Focus()
+	m.dlg.keyInput = input
+	return m, cmd
 }
 
+// Selecting a launcher key leaves the saved subscription login intact.
 func (m Model) activateRow(row flatRow) (Model, tea.Cmd) {
-	if row.billing != "" {
-		return m.openBilling(row.billing)
+	if row.launcherKey {
+		tool := row.provider.Key()
+		if row.account.Active {
+			m.dlg.close()
+			m.dlg.kind = dialogManageKey
+			m.dlg.provider = row.provider
+			return m, nil
+		}
+		if err := m.env.SetAPIActive(tool, true); err != nil {
+			cmd := m.setHeaderMsg(msgError, err.Error())
+			return m, cmd
+		}
+		m.loadLocalData()
+		m.reconcileSelection()
+		m.syncViewport()
+		launch := "tori " + tool + " run"
+		if tool == "antigravity" {
+			launch = "tori agy run"
+		}
+		cmd := m.setHeaderMsg(msgSuccess, "API key selected. Start with "+launch)
+		return m, cmd
 	}
 	if row.loadErr {
 		m.loadLocalData()
@@ -1213,7 +1252,7 @@ func (m Model) handleDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
-	case dialogGeminiKey:
+	case dialogAPIKey:
 		if key.Matches(msg, m.keys.Switch) {
 			return m.executeDialogChoice("save-key")
 		}
@@ -1273,17 +1312,13 @@ func (m Model) executeDialogChoice(id string) (tea.Model, tea.Cmd) {
 	}
 
 	if id == "edit-key" {
-		m.aliasInput.Blur()
-		m.dlg.close()
-		m.dlg.kind = dialogGeminiKey
-		input := textinput.New()
-		input.EchoMode = textinput.EchoPassword
-		input.EchoCharacter = '*'
-		input.Width = 34
-		input.Prompt = ""
-		cmd := input.Focus()
-		m.dlg.keyInput = input
-		return m, cmd
+		return m.openKeyInput(m.dlg.provider)
+	}
+	if tool, ok := strings.CutPrefix(id, "key:"); ok {
+		if p := provider.Find(tool); p != nil {
+			return m.openKeyInput(p)
+		}
+		return m, nil
 	}
 	switch m.dlg.kind {
 	case dialogTargets:
@@ -1386,46 +1421,38 @@ func (m Model) executeDialogChoice(id string) (tea.Model, tea.Cmd) {
 			return m, removeAndClearCmd(m.env, p, acct.Number, acct.Email)
 		}
 
-	case dialogGeminiKey:
-		err := m.env.SaveGeminiKey(m.dlg.keyInput.Value())
+	case dialogAPIKey, dialogRemoveAPIKey, dialogManageKey:
+		p := m.dlg.provider
+		var err error
+		notice := "API key saved. Select its row to use it."
+		switch id {
+		case "save-key":
+			err = m.env.SaveAPIKey(p, m.dlg.keyInput.Value())
+		case "remove":
+			err = m.env.RemoveAPIKey(p.Key())
+			notice = "Saved API key removed"
+		case "subscription":
+			err = m.env.SetAPIActive(p.Key(), false)
+			notice = "API key disabled. Restart the CLI."
+		}
 		m.dlg.close()
 		if err != nil {
 			cmd := m.setHeaderMsg(msgError, err.Error())
 			return m, cmd
 		}
-		m.savedGeminiKey = true
-		m.selectedID = rowID{providerKey: "antigravity", billing: "api"}
-		m.syncViewport()
-		return m.openBilling("api")
-	case dialogRemoveGeminiKey:
-		m.dlg.close()
-		if err := m.env.RemoveGeminiKey(); err != nil {
-			cmd := m.setHeaderMsg(msgError, err.Error())
-			return m, cmd
+		m.loadLocalData()
+		if id == "save-key" {
+			m.selectedID = rowID{providerKey: p.Key(), launcherKey: true}
+			if p.Key() == "codex" {
+				for _, a := range m.data[p.Key()] {
+					if isAPIKey(a) {
+						m.selectedID = rowID{providerKey: p.Key(), slotNum: a.Number, email: a.Email}
+					}
+				}
+			}
 		}
-		m.savedGeminiKey = false
 		m.reconcileSelection()
 		m.syncViewport()
-		cmd := m.setHeaderMsg(msgSuccess, "Saved Gemini API key removed")
-		return m, cmd
-	case dialogBilling:
-		m.dlg.close()
-		if id == "remove-key" {
-			m.dlg.kind = dialogRemoveGeminiKey
-			return m, nil
-		}
-		mode, err := provider.AgyBilling(m.env, id)
-		if err != nil {
-			cmd := m.setHeaderMsg(msgError, err.Error())
-			return m, cmd
-		}
-		m.agyBilling = mode
-		m.reconcileSelection()
-		m.syncViewport()
-		notice := "agy billing: " + mode + ". Restart agy to apply."
-		if mode == "api" && m.savedGeminiKey {
-			notice = "API billing enabled. Launch with tori agy run."
-		}
 		cmd := m.setHeaderMsg(msgSuccess, notice)
 		return m, cmd
 	case dialogMetersOn:
@@ -1594,27 +1621,10 @@ func (m *Model) syncViewport() {
 		}
 		metersOn := m.usageOn[p.Key()]
 		hasErr := m.errors[p.Key()] != ""
-		accts := m.data[p.Key()]
+		accts := provider.WithLauncherKey(m.data[p.Key()], m.apiRows[p.Key()])
 
 		lines = append(lines, renderToolHeader(p, metersOn, m.layout, m.theme))
 
-		// Billing belongs to the CLI, independently of saved login slots.
-		for rowCursor < len(rows) && rows[rowCursor].provider.Key() == p.Key() && rows[rowCursor].billing != "" {
-			row := rows[rowCursor]
-			rs := m.rowStylesFor(rowCursor == selIdx, m.hoverID != nil && *m.hoverID == idForRow(row))
-			label := "agy billing - Google subscription"
-			if row.billing == "api" {
-				label = "agy billing - Gemini API key (separate charges)"
-			}
-			mark := " "
-			if m.agyBilling == row.billing {
-				mark = m.glyphs.dot
-			}
-			lineToRow[len(lines)] = rowCursor
-			rowRanges[rowCursor] = lineRange{start: len(lines), end: len(lines)}
-			lines = append(lines, rs.dim.Render(fitCell(" "+mark+" "+label, m.layout.contentW, false)))
-			rowCursor++
-		}
 		if hasErr {
 			selected := rowCursor == selIdx
 			hovered := !selected && m.hoverID != nil && *m.hoverID == idForRow(rows[rowCursor])
@@ -1814,10 +1824,10 @@ func (m Model) adjustFooterHints(hints []footerHint) []footerHint {
 	rows := m.rows()
 	if i := m.selectedIndex(rows); i >= 0 {
 		row := rows[i]
-		if row.provider.Key() == "antigravity" && !row.loadErr {
-			hints = append([]footerHint{{"B", "billing", "B"}}, hints...)
+		if row.launcherKey {
+			hints = append([]footerHint{{"B", "edit key", "B"}}, hints...)
 		}
-		if _, signsIn := row.provider.(provider.SignInProvider); signsIn && row.account != nil && row.account.Active {
+		if _, signsIn := row.provider.(provider.SignInProvider); (signsIn || row.launcherKey) && row.account != nil && row.account.Active {
 			for j := range hints {
 				if hints[j].action == "enter" {
 					hints[j].desc = "manage"

@@ -17,7 +17,7 @@
 ## Features
 
 - **Three tools, one picker** — manage multiple **Claude Code**, **Codex CLI**, and **Antigravity** (`agy` and T3 Code) accounts side by side.
-- **Live quota and pace bars** — see remaining quota (such as 5-hour and 7-day windows), reset timers, and whether you're ahead or behind pace for saved Claude Code accounts and Codex ChatGPT sign-ins. Codex API keys have no quota to show. Antigravity meters cover the account signed in to `agy`, read with Google's own `agy usage`.
+- **Live quota and pace bars** — see remaining quota (such as 5-hour and 7-day windows), reset timers, and whether you're ahead or behind pace for saved Claude Code accounts and Codex ChatGPT sign-ins. API key rows have no quota meters. Antigravity meters cover the account signed in to `agy`, read with Google's own `agy usage`.
 - **No proxy, no daemon** — Tori swaps your own Claude Code and Codex logins (files and OS keyring entries) only when you ask it to, and swaps Antigravity logins the same way. Saved logins are encrypted. Your tools keep talking directly to their providers.
 - **Interactive TUI + scriptable CLI** — navigate with keyboard or mouse in the Bubble Tea picker, or automate workflows with subcommands and `--json`.
 - **Linux, macOS, and Windows** — a single static Go binary for x64 and arm64, with zero runtime dependencies.
@@ -78,6 +78,18 @@ tori completion fish > ~/.config/fish/completions/tori.fish
 
 Run `tori` and press `a` for the guided add flow. The picker is the main interface; every tool can also be managed from the CLI. For Claude Code and Codex, save each account once and Tori handles switching from there:
 
+### API keys
+
+Press `a` and choose **Anthropic API key**, **OpenAI API key**, or **Gemini API key**. Paste into the masked field and press Enter to save. Select the new row to use it, or select a subscription account to switch back. API usage may incur charges.
+
+| Tool | Hidden CLI prompt | Launch after selecting a row |
+|---|---|---|
+| Claude Code | `tori claude add --api-key` | `tori claude run` |
+| Codex | `tori codex add --api-key` | `tori codex run` |
+| Antigravity CLI | `tori agy add --api-key` | `tori agy run` |
+
+Tori encrypts saved keys. Claude and Gemini each have one replaceable key, passed to the CLI at launch. Plain `claude` and `agy` cannot read Tori’s vault. Codex uses its own credential store when selected, which can be a plaintext `auth.json` file. For Antigravity, include `agy` when switching back to a Google account. T3-only switches leave CLI billing unchanged.
+
 ### Claude Code
 
 ```bash
@@ -132,7 +144,6 @@ tori g logout             # may cancel the login at Google, so the saved copy ma
 tori g login work --t3    # pick targets: --agy, --t3 (all T3 Code instances), --t3=<instance>, --target <name>
 ```
 
-- **Antigravity CLI billing.** Press `Shift+B` on Antigravity, choose **Add or replace Gemini API key**, paste into the masked field, and press Enter to save in Tori’s encrypted vault. Confirm API billing separately. Start `tori agy run` to use the saved key. Plain `agy` needs `GEMINI_API_KEY` in its environment in API mode. Switching the [default CLI provider](https://antigravity.google/docs/install/?tab=cli) affects new sessions. Check API usage in Google AI Studio.
 - **A sign-in happens only when no login is saved.** For `agy`, it prints a link; open it, choose the account, and paste the code back. Press `Ctrl+D` to cancel (`Ctrl+Z`, then `Enter`, on Windows). For T3 Code 0.1.11 and later it works the same way. For older T3 Code, Tori opens Google's page once and also prints the link; finish in the browser, or press `Ctrl+C` to cancel. Tori never signs out as part of `add` or `switch`, because signing out can revoke the login at Google.
 - **Switching saves the current login first.** If the live login matches no saved account, Tori warns "The current login isn't saved; run `tori g add` first to keep it." and goes on. It also warns when T3 Code or the Antigravity App looks to be running (Linux and macOS only): restart it, or it may keep using the old login.
 - **Targets.** Each T3 Code Antigravity instance that uses Google sign-in is one target ("T3 Code", or "T3 Code: name" if there are several). Without a flag, Tori uses your last choice, or every installed target.

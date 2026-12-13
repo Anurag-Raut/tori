@@ -1048,13 +1048,10 @@ func TestFooterSaysSwitchToCheck(t *testing.T) {
 // TestGeminiKeyPaste keeps the key masked and encrypted until an API launch.
 func TestGeminiKeyPaste(t *testing.T) {
 	m, env, _, _ := signInModel(t)
-	m, _ = m.openBilling("")
-	m, _ = press(t, m, keyType(tea.KeyDown))
-	m, _ = press(t, m, keyType(tea.KeyDown))
-	m, _ = press(t, m, keyType(tea.KeyEnter))
+	m, _ = m.openKeyInput(&provider.Antigravity{})
 	const value = "fixture-key-for-paste"
 	m, _ = press(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(value), Paste: true})
-	if m.dlg.kind != dialogGeminiKey || strings.Contains(m.dlg.keyInput.View(), value) {
+	if m.dlg.kind != dialogAPIKey || strings.Contains(m.dlg.keyInput.View(), value) {
 		t.Fatal("expected masked key input")
 	}
 	m, _ = press(t, m, keyType(tea.KeyEnter))
@@ -1073,7 +1070,79 @@ func TestGeminiKeyPaste(t *testing.T) {
 		}
 		return nil
 	}
-	if err := (&provider.Antigravity{}).RunCLI(env, nil); err != nil {
+	if err := provider.RunCLI(env, &provider.Antigravity{}, nil); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestAPIKeyRows verifies that adding a key leaves the subscription selected
+// and switching back to the same live login exits API mode.
+func TestAPIKeyRows(t *testing.T) {
+	for _, tool := range []string{"claude", "antigravity", "codex"} {
+		t.Run(tool, func(t *testing.T) {
+			m, env, _, _ := signInModel(t, "work", "personal")
+			writeClaudeSlot(t, env, "one", "one@example.com", "pro", "", true)
+			writeCodexSlot(t, env, "two", "two@example.com", "plus", "", true)
+			m.loadLocalData()
+			m, _ = press(t, m, keyRune('a'))
+			found := false
+			for i, c := range m.dialogChoices() {
+				if c.id == "key:"+tool {
+					m.dlg.cursor = i
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Fatal("key missing from Add menu")
+			}
+			m, _ = press(t, m, keyType(tea.KeyEnter))
+			m, _ = press(t, m, tea.KeyMsg{Type: tea.KeyRunes, Paste: true, Runes: []rune("fixture-only")})
+			m, _ = press(t, m, keyType(tea.KeyEnter))
+			rows := m.rows()
+			r := rows[m.selectedIndex(rows)]
+			if r.provider.Key() != tool || r.account == nil || !isAPIKey(*r.account) || r.account.Active {
+				t.Fatal("expected new inactive key row")
+			}
+			var cmd tea.Cmd
+			m, cmd = press(t, m, keyType(tea.KeyEnter))
+			if tool == "codex" {
+				m, _ = execCmd(m, cmd)
+			}
+			active, count := 0, 0
+			var sub flatRow
+			for _, r := range m.rows() {
+				if r.provider.Key() != tool || r.account == nil {
+					continue
+				}
+				count++
+				if r.account.Active {
+					active++
+					if !isAPIKey(*r.account) {
+						t.Fatal("subscription still selected")
+					}
+				}
+				if !isAPIKey(*r.account) {
+					sub = r
+				}
+			}
+			if active != 1 || count != map[string]int{"claude": 2, "antigravity": 3, "codex": 2}[tool] {
+				t.Fatalf("rows %d, active %d", count, active)
+			}
+			m, cmd = m.activateRow(sub)
+			if tool == "antigravity" {
+				m, cmd = confirmTargets(t, m)
+				m = drainAuth(t, m, cmd)
+			} else {
+				m, _ = execCmd(m, cmd)
+			}
+			if tool == "codex" {
+				if !m.data[tool][0].Active || m.data[tool][1].Active {
+					t.Fatal("Codex login not restored")
+				}
+			} else if m.apiRows[tool].Active {
+				t.Fatal("API mode still active after switching back")
+			}
+		})
 	}
 }

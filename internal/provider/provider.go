@@ -417,6 +417,9 @@ func OrderedForEnv(env *Env) []Provider {
 	for _, p := range all {
 		slots, _ := p.Slots(env)
 		counts[p.Key()] = len(slots)
+		if env.LauncherKey(p.Key()) != nil {
+			counts[p.Key()]++
+		}
 	}
 	return Ordered(all, counts)
 }
@@ -476,6 +479,15 @@ func Switch(env *Env, p Provider, ref string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	if ref != "" && ref == strconv.Itoa(NextSlotNumber(accts)) && env.LauncherKey(p.Key()) != nil {
+		if len(env.Targets) > 0 && (len(env.Targets) != 1 || env.Targets[0] != TargetAgy) {
+			return nil, Fail("Gemini API keys apply only to agy")
+		}
+		if err := env.SetAPIActive(p.Key(), true); err != nil {
+			return nil, err
+		}
+		return []string{fmt.Sprintf("API key selected. Launch with tori %s run.", p.Short())}, nil
+	}
 	if len(accts) == 0 {
 		return nil, Failf("no accounts saved yet (%s)", p.SetupHint())
 	}
@@ -493,6 +505,12 @@ func Switch(env *Env, p Provider, ref string) ([]string, error) {
 		}
 		// A sign-in provider is live on several targets, so it checks each itself.
 		if cur != nil && target.Number == *cur && !signsIn {
+			if p.Key() == "claude" && env.ClaudeAPIActive() {
+				if err := env.SetAPIActive("claude", false); err != nil {
+					return nil, err
+				}
+				return []string{fmt.Sprintf("Switched to slot %d: %s", target.Number, p.Label(target.Number, target.Meta))}, nil
+			}
 			return []string{fmt.Sprintf("Already on slot %d: %s", target.Number, p.Label(target.Number, target.Meta))}, nil
 		}
 	} else {
@@ -513,6 +531,11 @@ func Switch(env *Env, p Provider, ref string) ([]string, error) {
 	extra, err := p.Activate(env, target, accts, cur)
 	if err != nil {
 		return nil, err
+	}
+	if p.Key() == "claude" && env.ClaudeAPIActive() {
+		if err := env.SetAPIActive("claude", false); err != nil {
+			return nil, err
+		}
 	}
 	out := []string{fmt.Sprintf("Switched to slot %d: %s", target.Number, p.Label(target.Number, target.Meta))}
 	out = append(out, extra...)
@@ -900,7 +923,9 @@ func Entries(env *Env, p Provider, network, force bool) ([]AccountEntry, *int, e
 			aliasPtr = &a
 		}
 		var planPtr *PlanInfo
-		if s.Meta.Plan != "" && s.Meta.Plan != "API key" {
+		if s.Meta.Plan == "API key" {
+			planPtr = &PlanInfo{Label: "API"}
+		} else if s.Meta.Plan != "" {
 			planPtr = &PlanInfo{Label: s.Meta.Plan}
 		}
 		active := cur != nil && s.Number == *cur
@@ -1161,6 +1186,14 @@ func getMap(m map[string]any, key string) map[string]any {
 	}
 	v, _ := m[key].(map[string]any)
 	return v
+}
+
+// NextSlotNumber places the launcher key after all saved account slots.
+func NextSlotNumber(accts []store.Slot) int {
+	if len(accts) == 0 {
+		return 1
+	}
+	return accts[len(accts)-1].Number + 1
 }
 
 func maxSlotNumber(accts []store.Slot) int {

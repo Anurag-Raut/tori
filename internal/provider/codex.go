@@ -343,7 +343,7 @@ func (x *Codex) NameOf(n int, m store.Meta) string {
 		return m.Email
 	}
 	if x.isKeySlot(m) {
-		return "API key"
+		return "OpenAI API key"
 	}
 	return fmt.Sprintf("account-%d", n)
 }
@@ -529,6 +529,11 @@ func (x *Codex) Add(env *Env, args []string) ([]string, error) {
 		}
 		return nil, Fail("not logged in to Codex. Run `codex login`, then try again.")
 	}
+	return x.saveAccount(env, live, args)
+}
+
+// saveAccount updates an existing identity or appends a new encrypted slot.
+func (x *Codex) saveAccount(env *Env, live map[string]any, args []string) ([]string, error) {
 	acct, email, plan := x.identity(live)
 	if acct == "" {
 		return nil, Fail("could not identify the signed-in account (no account_id).")
@@ -576,6 +581,9 @@ func (x *Codex) Add(env *Env, args []string) ([]string, error) {
 }
 
 func (x *Codex) Activate(env *Env, slot store.Slot, accts []store.Slot, cur *int) ([]string, error) {
+	if x.isKeySlot(slot.Meta) && x.credStoreMode(env) == "ephemeral" {
+		return nil, Fail("Codex cannot persist an API key with ephemeral credential storage")
+	}
 	if x.readLive(env) != nil && cur == nil {
 		env.warn("the current login isn't saved; run `tori x add` first to keep it.")
 	}

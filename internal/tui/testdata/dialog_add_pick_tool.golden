@@ -1,7 +1,6 @@
  Tori
 
                                                                                                     
-                                                                                                    
                          +------------------------------------------------+                         
                          |                                                |                         
                          |  Add account                                   |                         
@@ -9,10 +8,11 @@
                          |   * Claude Code                                |                         
                          |   o Codex                                      |                         
                          |   ^ Antigravity                                |                         
+                         |   * Anthropic API key                          |                         
+                         |   o OpenAI API key                             |                         
+                         |   ^ Gemini API key                             |                         
                          |                                                |                         
                          |  enter choose - esc cancel                     |                         
                          |                                                |                         
                          +------------------------------------------------+                         
-                                                                                                    
-                                                                                                    
                                                                                                     

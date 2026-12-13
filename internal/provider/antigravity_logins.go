@@ -289,7 +289,11 @@ func matchSlot(accts []store.Slot, l liveLogin) *store.Slot {
 // liveSlots maps each available target to the saved account that is live there.
 func (g *Antigravity) liveSlots(env *Env, accts []store.Slot) map[string]int {
 	out := map[string]int{}
+	mode, _ := AgyBilling(env, "status")
 	for _, t := range g.Targets(env) {
+		if t.ID == TargetAgy && mode == "api" {
+			continue
+		}
 		if l, ok := g.readLive(env, t); ok {
 			if s := matchSlot(accts, l); s != nil {
 				out[t.ID] = s.Number
