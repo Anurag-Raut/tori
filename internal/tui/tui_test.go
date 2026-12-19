@@ -169,8 +169,8 @@ func execCmd(m Model, cmd tea.Cmd) (Model, tea.Cmd) {
 			case spinner.TickMsg, clockTickMsg, usageTickMsg, clearHeaderMsg:
 				continue
 			}
-			next, c := m.Update(subMsg)
-			m = next.(Model)
+			var c tea.Cmd
+			m, c = updateDrainingUsage(m, subMsg)
 			lastCmd = c
 		}
 		return m, lastCmd
@@ -179,8 +179,22 @@ func execCmd(m Model, cmd tea.Cmd) (Model, tea.Cmd) {
 	case spinner.TickMsg, clockTickMsg, usageTickMsg, clearHeaderMsg:
 		return m, nil
 	}
-	next, nextCmd := m.Update(msg)
-	return next.(Model), nextCmd
+	return updateDrainingUsage(m, msg)
+}
+
+// updateDrainingUsage applies msg. If msg is one account's usage reading, it
+// also applies the next readings until the tool's fetch ends, as the program would.
+func updateDrainingUsage(m Model, msg tea.Msg) (Model, tea.Cmd) {
+	next, cmd := m.Update(msg)
+	m = next.(Model)
+	for {
+		if _, ok := msg.(usageSlotMsg); !ok || cmd == nil {
+			return m, cmd
+		}
+		msg = cmd()
+		next, cmd = m.Update(msg)
+		m = next.(Model)
+	}
 }
 
 func ptrStr(s string) *string     { return &s }
@@ -1486,6 +1500,8 @@ func TestSwitchedAntigravityAccountShowsLoadingNotOldReading(t *testing.T) {
 func TestRefreshLoadingSurvivesEarlierBackgroundFetch(t *testing.T) {
 	now := fixedNow()
 	m := staleAntigravityModel(t, oldReadingAccount(now, true, false))
+	// Meters only on Antigravity, so the tick starts exactly one fetch.
+	m.usageOn = map[string]bool{"antigravity": true}
 	next, _ := m.Update(usageTickMsg(now))
 	m = next.(Model)
 	if !m.loading {
@@ -1538,8 +1554,11 @@ func TestCodexSwitchStartsUsageRefresh(t *testing.T) {
 	writeCodexSlot(t, env, "acct-1", "alpha@example.com", "plus", "Work", true)
 	writeCodexSlot(t, env, "acct-2", "beta@example.com", "plus", "Personal", true)
 	m := NewModel(env)
-	next, _ := m.Update(usageLoadedMsg{now: env.Now()})
-	m = next.(Model)
+	// One fetch runs per tool with meters on; loading ends when all are done.
+	for n := m.inflight; n > 0; n-- {
+		next, _ := m.Update(usageLoadedMsg{now: env.Now()})
+		m = next.(Model)
+	}
 	if m.loading {
 		t.Fatal("expected initial loading to end")
 	}
@@ -1547,5 +1566,23 @@ func TestCodexSwitchStartsUsageRefresh(t *testing.T) {
 	m = next.(Model)
 	if cmd == nil || !m.loading || !m.refreshing["codex"] {
 		t.Fatalf("expected switch to start a usage refresh: loading=%v refreshing=%v", m.loading, m.refreshing)
+	}
+}
+
+func TestUsageSlotMsgShowsReadingBeforeToolFinishes(t *testing.T) {
+	now := fixedNow()
+	m := staleAntigravityModel(t, oldReadingAccount(now, true, false))
+	m.loading, m.inflight = true, 1
+	m.markRefreshing("antigravity")
+	fresh := oldReadingAccount(now, true, false)
+	fresh.Usage.FetchedAt = ptrFloat(float64(now.Unix()))
+	ch := make(chan tea.Msg)
+	next, cmd := m.Update(usageSlotMsg{key: "antigravity", slot: fresh.Number, usage: fresh.Usage, ch: ch})
+	m = next.(Model)
+	if cmd == nil {
+		t.Fatal("expected a command that waits for the next reading")
+	}
+	if view := m.View(); !strings.Contains(view, "60%") || strings.Contains(view, "24h ago") {
+		t.Fatalf("expected the fresh reading while the tool still loads:\n%s", view)
 	}
 }

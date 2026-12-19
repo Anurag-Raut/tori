@@ -121,6 +121,8 @@ type Env struct {
 	Executable func() (string, error)
 	// ProcEnviron lists the environment given to agy and T3 Code's runtime. Nil uses os.Environ.
 	ProcEnviron func() []string
+	// OnUsage receives each account's reading as soon as UsageForAll has it. Nil does nothing.
+	OnUsage func(slot int, u *UsageInfo)
 }
 
 // AuthStep describes one app's sign-in step in an Antigravity flow.
@@ -900,6 +902,9 @@ func UsageForAll(env *Env, p Provider, accts []store.Slot, cur *int, network, fo
 			mu.Lock()
 			out[s.Number] = info
 			mu.Unlock()
+			if env.OnUsage != nil {
+				env.OnUsage(s.Number, info)
+			}
 		}(slot)
 	}
 	wg.Wait()

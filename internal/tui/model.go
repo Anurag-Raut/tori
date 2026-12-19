@@ -5,7 +5,6 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/charmbracelet/bubbles/key"
@@ -97,6 +96,14 @@ type usageLoadedMsg struct {
 	results []usageResult
 	forced  bool
 	now     time.Time
+}
+
+// usageSlotMsg carries one account's reading before its tool's fetch ends.
+type usageSlotMsg struct {
+	key   string
+	slot  int
+	usage *provider.UsageInfo
+	ch    <-chan tea.Msg
 }
 
 type switchDoneMsg struct {
@@ -260,7 +267,7 @@ func NewModel(env *provider.Env) Model {
 	}
 	if m.anyUsageEnabled() && !m.env.DisableNetwork {
 		m.loading = true
-		m.inflight = 1
+		m.inflight = len(m.usageCmds(false, ""))
 		m.markRefreshing("")
 	}
 
@@ -461,7 +468,7 @@ func (m Model) Init() tea.Cmd {
 		usageTickCmd(),
 	}
 	if m.anyUsageEnabled() {
-		cmds = append(cmds, fetchUsageCmd(m.env, m.providers, false, ""))
+		cmds = append(cmds, m.usageCmds(false, "")...)
 		if !m.glyphs.noAnim {
 			cmds = append(cmds, m.spinner.Tick)
 		}
@@ -505,56 +512,59 @@ func (m *Model) setHeaderMsg(kind headerMsgKind, text string) tea.Cmd {
 }
 
 func (m *Model) startRefresh(key string, force bool) []tea.Cmd {
+	cmds := m.usageCmds(force, key)
+	if len(cmds) == 0 {
+		return nil
+	}
 	m.loading = true
-	m.inflight++
+	m.inflight += len(cmds)
 	m.markRefreshing(key)
-	cmds := []tea.Cmd{fetchUsageCmd(m.env, m.providers, force, key)}
 	if !m.glyphs.noAnim {
 		cmds = append(cmds, m.spinner.Tick)
 	}
 	return cmds
 }
 
-func fetchUsageCmd(env *provider.Env, providers []provider.Provider, force bool, onlyKey string) tea.Cmd {
-	return func() tea.Msg {
-		targets := make([]provider.Provider, 0, len(providers))
-		for _, p := range providers {
-			if onlyKey != "" && p.Key() != onlyKey {
-				continue
-			}
-			if env.IsUsageEnabled(p.Key()) {
-				targets = append(targets, p)
-			}
+// usageCmds returns one fetch per tool with meters on (only key, if set).
+// Each tool's rows update when that tool is done, not when all tools are done.
+func (m Model) usageCmds(force bool, key string) []tea.Cmd {
+	var cmds []tea.Cmd
+	for _, p := range m.providers {
+		if (key == "" || p.Key() == key) && m.usageOn[p.Key()] {
+			cmds = append(cmds, fetchUsageCmd(m.env, p, force))
 		}
-		now := time.Now()
-		if env.Now != nil {
-			now = env.Now()
-		}
-		if len(targets) == 0 {
-			return usageLoadedMsg{forced: force, now: now}
-		}
-		results := make([]usageResult, len(targets))
-		var wg sync.WaitGroup
-		for i, p := range targets {
-			wg.Add(1)
-			go func(idx int, prov provider.Provider) {
-				defer wg.Done()
-				entries, _, err := provider.Entries(env, prov, true, force)
-				res := usageResult{key: prov.Key(), accounts: entries}
-				if err != nil {
-					res.err = err.Error()
-				}
-				results[idx] = res
-			}(i, p)
-		}
-		wg.Wait()
-		if env.Now != nil {
-			now = env.Now()
-		} else {
-			now = time.Now()
-		}
-		return usageLoadedMsg{results: results, forced: force, now: now}
 	}
+	return cmds
+}
+
+// fetchUsageCmd reads usage for one tool. It returns each account's reading
+// as a usageSlotMsg as soon as it arrives, then one usageLoadedMsg at the end.
+// Update must call waitUsageCmd after each usageSlotMsg to get the next message.
+func fetchUsageCmd(env *provider.Env, p provider.Provider, force bool) tea.Cmd {
+	return func() tea.Msg {
+		ch := make(chan tea.Msg)
+		e := *env
+		e.OnUsage = func(slot int, u *provider.UsageInfo) {
+			ch <- usageSlotMsg{key: p.Key(), slot: slot, usage: u, ch: ch}
+		}
+		go func() {
+			entries, _, err := provider.Entries(&e, p, true, force)
+			res := usageResult{key: p.Key(), accounts: entries}
+			if err != nil {
+				res.err = err.Error()
+			}
+			now := time.Now()
+			if env.Now != nil {
+				now = env.Now()
+			}
+			ch <- usageLoadedMsg{results: []usageResult{res}, forced: force, now: now}
+		}()
+		return <-ch
+	}
+}
+
+func waitUsageCmd(ch <-chan tea.Msg) tea.Cmd {
+	return func() tea.Msg { return <-ch }
 }
 
 func switchCmd(env *provider.Env, p provider.Provider, slotNum int, email string) tea.Cmd {
@@ -765,11 +775,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.now = m.currentNow()
 		if !m.loading && m.anyUsageEnabled() {
 			m.loading = true
-			m.inflight++
-			cmds := []tea.Cmd{
-				usageTickCmd(),
-				fetchUsageCmd(m.env, m.providers, false, ""),
-			}
+			fetches := m.usageCmds(false, "")
+			m.inflight += len(fetches)
+			cmds := append([]tea.Cmd{usageTickCmd()}, fetches...)
 			if !m.glyphs.noAnim && m.hasReadingRows() {
 				cmds = append(cmds, m.spinner.Tick)
 			}
@@ -795,6 +803,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.syncViewport()
 		}
 		return m, cmd
+
+	case usageSlotMsg:
+		accts := m.data[msg.key]
+		for i := range accts {
+			if accts[i].Number == msg.slot {
+				accts[i].Usage = msg.usage
+			}
+		}
+		m.syncViewport()
+		return m, waitUsageCmd(msg.ch)
 
 	case usageLoadedMsg:
 		m.inflight = max(0, m.inflight-1)
