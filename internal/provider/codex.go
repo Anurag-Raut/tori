@@ -582,8 +582,11 @@ func (x *Codex) saveAccount(env *Env, live map[string]any, args []string) (int, 
 }
 
 func (x *Codex) Activate(env *Env, slot store.Slot, accts []store.Slot, cur *int) ([]string, error) {
-	if x.isKeySlot(slot.Meta) && x.credStoreMode(env) == "ephemeral" {
-		return nil, Fail("Codex cannot persist an API key with ephemeral credential storage")
+	if x.credStoreMode(env) == "ephemeral" {
+		if x.isKeySlot(slot.Meta) {
+			return nil, Fail("Codex cannot persist an API key with ephemeral credential storage")
+		}
+		return nil, Fail("Codex uses ephemeral storage and ignores saved logins. Set cli_auth_credentials_store to \"file\" or \"keyring\".")
 	}
 	if x.readLive(env) != nil && cur == nil {
 		env.warn("the current login isn't saved; run `tori x add` first to keep it.")

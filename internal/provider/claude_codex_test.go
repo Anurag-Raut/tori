@@ -239,6 +239,26 @@ func TestCodexInstalledVsNotInstalledAndEphemeral(t *testing.T) {
 	}
 }
 
+func TestCodexActivateRefusesEphemeralStore(t *testing.T) {
+	env, _ := newTestEnv(t, nil)
+	x := &Codex{}
+	codexDir := filepath.Join(env.Home, ".codex")
+	_ = os.MkdirAll(codexDir, 0o700)
+	_ = os.WriteFile(filepath.Join(codexDir, "config.toml"), []byte("cli_auth_credentials_store = \"ephemeral\"\n"), 0o600)
+
+	oauth := store.Slot{Number: 1, Meta: store.Meta{AccountID: "acct-1", Email: "a@example.com"}}
+	if _, err := x.Activate(env, oauth, []store.Slot{oauth}, nil); err == nil || !strings.Contains(err.Error(), "ephemeral") || !strings.Contains(err.Error(), "ignores saved logins") {
+		t.Fatalf("expected ephemeral error for ChatGPT slot, got %v", err)
+	}
+	key := store.Slot{Number: 2, Meta: store.Meta{AccountID: "apikey:abc"}}
+	if _, err := x.Activate(env, key, []store.Slot{key}, nil); err == nil || !strings.Contains(err.Error(), "cannot persist an API key") {
+		t.Fatalf("expected ephemeral error for API key slot, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(codexDir, "auth.json")); !os.IsNotExist(err) {
+		t.Fatalf("auth.json must not be written in ephemeral mode, stat err=%v", err)
+	}
+}
+
 func TestCodexConfigTOMLParsingAndKeyringLifecycle(t *testing.T) {
 	tomlCases := []struct {
 		text string

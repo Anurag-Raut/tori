@@ -523,7 +523,7 @@ func (m Model) buildDialog() (string, []dialogHit, dialogRect) {
 		lines = append(lines, m.theme.dialogTitle.Render(title), "")
 		addWrapped("Paste your key below. Tori encrypts it in the local vault. API usage may incur charges.", m.theme.dim)
 		if tool == "codex" {
-			addWrapped("When selected, Codex may store the active key in plaintext in auth.json.", m.theme.warn)
+			addWrapped("Codex saves it unencrypted unless cli_auth_credentials_store = \"auto\".", m.theme.warn)
 		}
 		input := m.dlg.keyInput
 		input.Width = min(input.Width, max(10, innerW-7))
