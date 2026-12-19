@@ -169,8 +169,8 @@ func execCmd(m Model, cmd tea.Cmd) (Model, tea.Cmd) {
 			case spinner.TickMsg, clockTickMsg, usageTickMsg, clearHeaderMsg:
 				continue
 			}
-			next, c := m.Update(subMsg)
-			m = next.(Model)
+			var c tea.Cmd
+			m, c = updateDrainingUsage(m, subMsg)
 			lastCmd = c
 		}
 		return m, lastCmd
@@ -179,8 +179,22 @@ func execCmd(m Model, cmd tea.Cmd) (Model, tea.Cmd) {
 	case spinner.TickMsg, clockTickMsg, usageTickMsg, clearHeaderMsg:
 		return m, nil
 	}
-	next, nextCmd := m.Update(msg)
-	return next.(Model), nextCmd
+	return updateDrainingUsage(m, msg)
+}
+
+// updateDrainingUsage applies msg. If msg is one account's usage reading, it
+// also applies the next readings until the tool's fetch ends, as the program would.
+func updateDrainingUsage(m Model, msg tea.Msg) (Model, tea.Cmd) {
+	next, cmd := m.Update(msg)
+	m = next.(Model)
+	for {
+		if _, ok := msg.(usageSlotMsg); !ok || cmd == nil {
+			return m, cmd
+		}
+		msg = cmd()
+		next, cmd = m.Update(msg)
+		m = next.(Model)
+	}
 }
 
 func ptrStr(s string) *string     { return &s }
