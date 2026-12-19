@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -74,6 +75,18 @@ func TestInstallCommand(t *testing.T) {
 		if got := InstallCommand(c.goos, c.exe); got != c.want {
 			t.Errorf("InstallCommand(%q,%q)=%q want %q", c.goos, c.exe, got, c.want)
 		}
+	}
+}
+
+func TestUpdateCommand(t *testing.T) {
+	if n, a, ok := UpdateCommand("linux", "/home/a/.local/bin/tori"); !ok || n != "sh" || len(a) != 2 || a[0] != "-c" || a[1] != InstallScript {
+		t.Errorf("script install: %q %q %v", n, a, ok)
+	}
+	if n, a, ok := UpdateCommand("linux", "/usr/lib/node_modules/tori-switch-linux-x64/bin/tori"); !ok || n != "npm" || strings.Join(a, " ") != "install -g tori-switch@latest" {
+		t.Errorf("npm install: %q %q %v", n, a, ok)
+	}
+	if _, _, ok := UpdateCommand("windows", `C:\tools\tori.exe`); ok {
+		t.Error("windows without npm should not self-update")
 	}
 }
 
