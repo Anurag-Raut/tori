@@ -237,6 +237,19 @@ func InstallCommand(goos, exe string) string {
 	return InstallScript
 }
 
+// UpdateCommand returns the program and arguments that install the latest
+// release. ok is false when Tori cannot update itself (Windows without npm).
+func UpdateCommand(goos, exe string) (name string, args []string, ok bool) {
+	if InsideNodeModules(exe) {
+		parts := strings.Fields(InstallNPM)
+		return parts[0], parts[1:], true
+	}
+	if goos == "windows" {
+		return "", nil, false
+	}
+	return "sh", []string{"-c", InstallScript}, true
+}
+
 // InsideNodeModules reports whether path has a node_modules directory component.
 func InsideNodeModules(path string) bool {
 	p := strings.ReplaceAll(path, `\`, "/")

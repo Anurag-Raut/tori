@@ -78,6 +78,53 @@ func Execute(args []string, version string) int {
 // updateWait is the longest a command waits for the background update check.
 const updateWait = 300 * time.Millisecond
 
+// runInstall executes the update command. Tests replace it to avoid running npm.
+var runInstall = func(name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	cmd := exec.Command(name, args...)
+	cmd.Stdin = stdin
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	return cmd.Run()
+}
+
+// promptUpdate prints the update notice and, on a terminal, offers to run the
+// install command. It returns true when the update succeeded.
+func promptUpdate(ioCfg IO, goos, exe, notice string) bool {
+	if notice == "" {
+		return false
+	}
+	stderr := ioCfg.Stderr
+	if stderr == nil {
+		stderr = os.Stderr
+	}
+	name, args, canInstall := update.UpdateCommand(goos, exe)
+	if !ioCfg.IsTTY || ioCfg.Stdin == nil || !canInstall {
+		fmt.Fprintln(stderr, notice)
+		return false
+	}
+	fmt.Fprintln(stderr, notice)
+	fmt.Fprint(stderr, "Update now? [y/N] ")
+	reader := bufio.NewReader(ioCfg.Stdin)
+	line, err := reader.ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		fmt.Fprintln(stderr)
+		return false
+	}
+	ans := strings.ToLower(strings.TrimSpace(line))
+	if ans != "y" && ans != "yes" {
+		return false
+	}
+	// Pass the terminal itself, not the bufio.Reader. For a non-*os.File
+	// stdin, os/exec starts a copy goroutine that can keep Wait blocked.
+	if err := runInstall(name, args, ioCfg.Stdin, ioCfg.Stdout, stderr); err != nil {
+		fmt.Fprintf(stderr, "tori: update failed: %v\n", err)
+		fmt.Fprintf(stderr, "Update manually: %s\n", update.InstallCommand(goos, exe))
+		return false
+	}
+	fmt.Fprintln(stderr, "Tori updated. Re-run tori to use the new version.")
+	return true
+}
+
 // Run executes the CLI using the provided Env, IO, and TUI launcher. When
 // ioCfg.Update is set it prints a one-line update notice to stderr afterwards
 // (the picker shows it as a banner instead).
@@ -99,13 +146,7 @@ func Run(env *provider.Env, args []string, version string, ioCfg IO, runTUI func
 	u.StartRefresh()
 	code := run(env, args, version, ioCfg, runTUI)
 	u.Wait(updateWait)
-	if notice != "" && !picker {
-		stderr := ioCfg.Stderr
-		if stderr == nil {
-			stderr = os.Stderr
-		}
-		fmt.Fprintln(stderr, notice)
-	}
+	promptUpdate(ioCfg, runtime.GOOS, exe, notice)
 	return code
 }
 
