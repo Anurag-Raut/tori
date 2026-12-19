@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -96,6 +97,15 @@ func TestUpdateNoticeGoesToPicker(t *testing.T) {
 	}
 	if !strings.Contains(errBuf.String(), "Tori 0.5.0 is available") {
 		t.Errorf("expected notice after picker exits, got %q", errBuf.String())
+	}
+	if runtime.GOOS == "windows" {
+		if strings.Contains(errBuf.String(), "Update now?") {
+			t.Errorf("windows without npm must not prompt: %q", errBuf.String())
+		}
+		if !strings.Contains(errBuf.String(), update.ReleasesURL) {
+			t.Errorf("expected release link after picker exits, got %q", errBuf.String())
+		}
+		return
 	}
 	if !strings.Contains(errBuf.String(), "Update now? [y/N]") {
 		t.Errorf("expected update prompt after picker exits, got %q", errBuf.String())
