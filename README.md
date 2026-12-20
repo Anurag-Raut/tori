@@ -12,6 +12,11 @@
   </p>
 
   <p>
+    <a href="https://buymeacoffee.com/anuragraut"><img src="https://img.shields.io/badge/Buy%20me%20a%20coffee-FFDD00?style=flat-square&logo=buymeacoffee&logoColor=black" alt="Buy me a coffee"></a>
+    <a href="https://github.com/sponsors/Anurag-Raut"><img src="https://img.shields.io/badge/Sponsor-EA4AAA?style=flat-square&logo=githubsponsors&logoColor=white" alt="Sponsor on GitHub"></a>
+  </p>
+
+  <p>
     <a href="#features">Features</a> ·
     <a href="#install">Install</a> ·
     <a href="#quick-start">Quick start</a> ·
