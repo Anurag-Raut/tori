@@ -1404,6 +1404,23 @@ func TestStaleRowShowsAgeForSwitchToCheck(t *testing.T) {
 	}
 }
 
+func TestRateLimitedRowShowsLastReading(t *testing.T) {
+	now := fixedNow()
+	acct := oldReadingAccount(now, true, false)
+	acct.Usage.Error = ptrStr("rate limited")
+	acct.Usage.RetryAfterSeconds = ptrInt(60)
+	state := rowState(acct, "claude", true, false, now)
+	th := newTheme(true)
+	row := renderWideAccountRow(acct, state, computeWideColumns(99, 2), th.rowNormal, newGlyphs(true, true), true, "", 0, now)
+	if !strings.Contains(row, "90%") || !strings.Contains(row, "24h ago") || strings.Contains(row, "cooling down") {
+		t.Errorf("rate-limited row should show the last reading: %q", row)
+	}
+	acct.Usage.Windows = nil
+	if got := rowState(acct, "claude", true, false, now); got != stateRateLimited {
+		t.Errorf("without a reading, state = %v, want rate limited", got)
+	}
+}
+
 func TestFormatAgeDays(t *testing.T) {
 	if got := formatAge(47 * time.Hour); got != "47h ago" {
 		t.Errorf("47h = %q", got)
