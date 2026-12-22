@@ -1525,6 +1525,22 @@ func TestRefreshLoadingSurvivesEarlierBackgroundFetch(t *testing.T) {
 	}
 }
 
+func TestAutoRefreshPausesWhileUnfocused(t *testing.T) {
+	now := fixedNow()
+	m := staleAntigravityModel(t, oldReadingAccount(now, true, false))
+	next, _ := m.Update(tea.BlurMsg{})
+	next, _ = next.Update(usageTickMsg(now))
+	m = next.(Model)
+	if m.loading || m.inflight != 0 {
+		t.Fatalf("no fetch should start while unfocused: loading=%v inflight=%d", m.loading, m.inflight)
+	}
+	next, cmd := m.Update(tea.FocusMsg{})
+	m = next.(Model)
+	if !m.loading || m.inflight == 0 || cmd == nil {
+		t.Fatal("regaining focus should start a fetch")
+	}
+}
+
 func TestManualRefreshShowsLoadingForOldReadings(t *testing.T) {
 	now := fixedNow()
 	m := staleAntigravityModel(t, oldReadingAccount(now, true, false))
