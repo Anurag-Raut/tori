@@ -844,6 +844,9 @@ func UsageForSlot(env *Env, p Provider, slot store.Slot, active bool, ctx any, n
 			retryAfterSec = int(math.Ceil(dur.Seconds()))
 			throttled = true
 		}
+	} else if cache.LastError == "rate limited" && (now-cache.FetchedAt) >= ttl*2 {
+		// The wait is over but no new reading exists yet; don't present the old one as current.
+		errText = cache.LastError
 	}
 
 	if cache.FetchedAt == 0 && errText == "" {
@@ -1039,7 +1042,7 @@ func UsageLine(u *UsageInfo, extra string) string {
 			errLabel += " · retry " + FmtWait(*u.RetryAfterSeconds)
 		}
 	}
-	if errLabel != "" && len(u.Windows) == 0 {
+	if errLabel != "" && (len(u.Windows) == 0 || *u.Error == "rate limited") {
 		return errLabel
 	}
 	bits := make([]string, 0, len(u.Windows)+1)

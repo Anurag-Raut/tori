@@ -603,6 +603,11 @@ func TestUsageRateLimitBackoffAndRetryAfter(t *testing.T) {
 
 	// Advance past backoff; 200 clears FailCount and CooldownUntil.
 	now = now.Add(125 * time.Second)
+	// Until a new reading arrives, a cached load still reports the rate limit.
+	info = UsageForSlot(env, x, slot, true, nil, false, false)
+	if info == nil || info.Error == nil || *info.Error != "rate limited" {
+		t.Fatalf("expected rate limited after the wait ends, got %+v", info)
+	}
 	mode.Store(3)
 	info = UsageForSlot(env, x, slot, true, nil, true, true)
 	if calls.Load() != 4 || info == nil || info.Throttled || info.RetryAfterSeconds != nil || info.Windows[0].Pct != 55.0 {
