@@ -9,8 +9,6 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
-	"strings"
-	"time"
 
 	"github.com/Anurag-Raut/tori/internal/store"
 )
@@ -489,76 +487,8 @@ func (c *Claude) UsageCtx(env *Env) any {
 	return oauth
 }
 
-func (c *Claude) Preload(env *Env, slot store.Slot, cache UsageCache) UsageCache {
-	if env.RootOverridden || slot.Meta.Email == "" {
-		return cache
-	}
-	t3, ok := c.t3CachedUsage(env.Home, slot.Meta.Email)
-	if ok && t3.FetchedAt > cache.FetchedAt {
-		_ = store.WriteJSONAtomic(filepath.Join(slot.Dir, "usage.json"), t3, 0o600, false)
-		return t3
-	}
+func (c *Claude) Preload(_ *Env, _ store.Slot, cache UsageCache) UsageCache {
 	return cache
-}
-
-func (c *Claude) t3CachedUsage(home, email string) (UsageCache, bool) {
-	if home == "" || email == "" {
-		return UsageCache{}, false
-	}
-	data := store.ReadJSONMap(filepath.Join(home, ".t3", "caches", "claudeAgent.json"))
-	if data == nil {
-		return UsageCache{}, false
-	}
-	authEmail := getString(getMap(data, "auth"), "email")
-	if !strings.EqualFold(authEmail, email) {
-		return UsageCache{}, false
-	}
-	ul := getMap(data, "usageLimits")
-	if ul == nil {
-		return UsageCache{}, false
-	}
-	checked := getString(ul, "checkedAt")
-	if checked == "" {
-		return UsageCache{}, false
-	}
-	ts, err := time.Parse(time.RFC3339Nano, checked)
-	if err != nil {
-		ts, err = time.Parse(time.RFC3339, checked)
-		if err != nil {
-			return UsageCache{}, false
-		}
-	}
-	rawWins, _ := ul["windows"].([]any)
-	if len(rawWins) == 0 {
-		return UsageCache{}, false
-	}
-	byID := make(map[string]map[string]any, len(rawWins))
-	for _, rw := range rawWins {
-		if m, ok := rw.(map[string]any); ok {
-			if id := getString(m, "id"); id != "" {
-				byID[id] = m
-			}
-		}
-	}
-	var out []Window
-	for _, pair := range []struct{ key, lab string }{{"five_hour", "5h"}, {"seven_day", "7d"}} {
-		if w, ok := byID[pair.key]; ok {
-			if pct, ok := toFloat(w["usedPercent"]); ok {
-				out = append(out, Window{
-					Label:    pair.lab,
-					Pct:      pct,
-					ResetsAt: w["resetsAt"],
-				})
-			}
-		}
-	}
-	if len(out) == 0 {
-		return UsageCache{}, false
-	}
-	return UsageCache{
-		Windows:   out,
-		FetchedAt: float64(ts.UnixNano()) / 1e9,
-	}, true
 }
 
 func (c *Claude) refreshTokens(env *Env, oauth map[string]any) (map[string]any, error) {

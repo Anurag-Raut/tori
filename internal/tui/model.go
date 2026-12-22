@@ -160,6 +160,7 @@ type Model struct {
 	loading    bool
 	refreshing map[string]bool
 	inflight   int
+	unfocused  bool // the terminal reported losing focus; pauses auto refresh
 	headerMsg  headerMsg
 	msgSeq     int
 
@@ -525,6 +526,23 @@ func (m *Model) startRefresh(key string, force bool) []tea.Cmd {
 	return cmds
 }
 
+// autoRefresh starts a background fetch of readings older than their refresh
+// interval. It returns nil while Tori is unfocused, a fetch is already running,
+// or all meters are off.
+func (m *Model) autoRefresh() tea.Cmd {
+	if m.unfocused || m.loading || !m.anyUsageEnabled() {
+		return nil
+	}
+	m.loading = true
+	cmds := m.usageCmds(false, "")
+	m.inflight += len(cmds)
+	if !m.glyphs.noAnim && m.hasReadingRows() {
+		cmds = append(cmds, m.spinner.Tick)
+	}
+	m.syncViewport()
+	return tea.Batch(cmds...)
+}
+
 // usageCmds returns one fetch per tool with meters on (only key, if set).
 // Each tool's rows update when that tool is done, not when all tools are done.
 func (m Model) usageCmds(force bool, key string) []tea.Cmd {
@@ -773,18 +791,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case usageTickMsg:
 		m.now = m.currentNow()
-		if !m.loading && m.anyUsageEnabled() {
-			m.loading = true
-			fetches := m.usageCmds(false, "")
-			m.inflight += len(fetches)
-			cmds := append([]tea.Cmd{usageTickCmd()}, fetches...)
-			if !m.glyphs.noAnim && m.hasReadingRows() {
-				cmds = append(cmds, m.spinner.Tick)
-			}
-			m.syncViewport()
-			return m, tea.Batch(cmds...)
-		}
-		return m, usageTickCmd()
+		cmd := m.autoRefresh()
+		return m, tea.Batch(usageTickCmd(), cmd)
+
+	case tea.BlurMsg:
+		m.unfocused = true
+		return m, nil
+
+	case tea.FocusMsg:
+		m.unfocused = false
+		m.now = m.currentNow()
+		cmd := m.autoRefresh()
+		return m, cmd
 
 	case clearHeaderMsg:
 		if m.headerMsg.seq == msg.seq {
@@ -1971,7 +1989,7 @@ func (m Model) View() string {
 // Run starts the interactive Bubble Tea TUI.
 func Run(env *provider.Env) int {
 	m := NewModel(env)
-	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseAllMotion(), tea.WithOutput(os.Stdout))
+	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseAllMotion(), tea.WithReportFocus(), tea.WithOutput(os.Stdout))
 	if _, err := p.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "tori: %v\n", err)
 		return 1
