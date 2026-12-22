@@ -791,12 +791,7 @@ func UsageForSlot(env *Env, p Provider, slot store.Slot, active bool, ctx any, n
 		if network && !env.DisableNetwork {
 			throttled = true
 		}
-		if cache.LastError != "" {
-			// Preserve quiet cached bars during short 429 grace period, just like fresh 429s.
-			if !(cache.LastError == "rate limited" && cache.FetchedAt > 0 && (now-cache.FetchedAt) < ttl*2) {
-				errText = cache.LastError
-			}
-		}
+		errText = cache.LastError
 	} else if network && !env.DisableNetwork && recentManual {
 		retryAfterSec = int(math.Ceil(cache.FetchedAt + config.UsageMinRefresh.Seconds() - now))
 		if retryAfterSec < 1 {
@@ -818,23 +813,14 @@ func UsageForSlot(env *Env, p Provider, slot store.Slot, active bool, ctx any, n
 			var userErr *UserError
 			if errors.As(err, &ue) {
 				rawErr = ue.Text
-				errText = rawErr
 			} else if errors.As(err, &userErr) {
 				rawErr = userErr.Msg
-				errText = rawErr
 			} else if errors.As(err, &he) {
 				rawErr = HTTPStatusText(he.StatusCode)
-				if he.StatusCode == 429 && cache.FetchedAt > 0 && (now-cache.FetchedAt) < ttl*2 {
-					errText = ""
-				} else {
-					errText = rawErr
-				}
 			} else if errors.Is(err, ErrPerm) {
 				rawErr = p.PermError()
-				errText = rawErr
-			} else {
-				errText = rawErr
 			}
+			errText = rawErr
 			failCount := cache.FailCount + 1
 			dur := usageErrorBackoff(err, failCount)
 			cache.FailCount = failCount
@@ -844,7 +830,9 @@ func UsageForSlot(env *Env, p Provider, slot store.Slot, active bool, ctx any, n
 			retryAfterSec = int(math.Ceil(dur.Seconds()))
 			throttled = true
 		}
-	} else if cache.LastError == "rate limited" && (now-cache.FetchedAt) >= ttl*2 {
+	}
+
+	if cache.LastError == "rate limited" {
 		// The wait is over but no new reading exists yet; don't present the old one as current.
 		errText = cache.LastError
 	}
