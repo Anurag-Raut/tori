@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -24,6 +25,8 @@ var agyRunMu sync.Mutex
 // agyUsageEnvDrop are variables that would make agy use another login or
 // folder than the one Tori checked.
 var agyUsageEnvDrop = []string{"GEMINI_API_KEY", "GOOGLE_API_KEY", "GEMINI_HOME", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_GENAI_USE_VERTEXAI", "AGY_CLI_DISABLE_AUTO_UPDATE"}
+
+var agyRateLimit = regexp.MustCompile(`(?i)\b429\b|too many requests|rate[_ -]limit(ed| exceeded|_error)?\b`)
 
 // agyUsage reads quota for slot by running `agy usage --json`, which renews
 // agy's own login when it has expired. Tori never touches the tokens: agy
@@ -66,16 +69,19 @@ func (g *Antigravity) agyUsage(env *Env, slot store.Slot) ([]Window, error) {
 	if _, ok := g.liveAgyForSlot(env, slot, false); !ok {
 		return nil, &UsageError{Text: "another account is signed in"}
 	}
-	if runErr != nil {
+	wins := parseAgyUsageOutput(out.Bytes())
+	if runErr != nil || len(wins) == 0 {
 		msg := strings.ToLower(errOut.String() + out.String())
+		if agyRateLimit.MatchString(msg) {
+			return nil, &HTTPError{StatusCode: 429}
+		}
 		if strings.Contains(msg, "sign in") || !agyTokenFresh(tok, env.now()) {
 			// agy couldn't renew its login: opening agy signs in again.
 			return nil, ErrPerm
 		}
-		return nil, runErr
-	}
-	wins := parseAgyUsageOutput(out.Bytes())
-	if len(wins) == 0 {
+		if runErr != nil {
+			return nil, runErr
+		}
 		return nil, errors.New("agy usage gave no quota")
 	}
 	g.refreshAgyTier(env, slot, bin)

@@ -693,7 +693,7 @@ func TestGoldenAllStates(t *testing.T) {
 			Number: 1, Email: "alex.chen.86@example.com", Alias: ptrStr("Personal"),
 			Plan: &provider.PlanInfo{Label: "Pro"},
 			Usage: &provider.UsageInfo{
-				FetchedAt: ptrFloat(old),
+				FetchedAt: ptrFloat(float64(now.Add(-32 * time.Minute).Unix())),
 				Windows: []provider.Window{
 					{Label: "5h", Pct: 0},
 					{Label: "7d", Pct: 22},
@@ -1401,23 +1401,6 @@ func TestStaleRowShowsAgeForSwitchToCheck(t *testing.T) {
 	acct.SwitchToCheck = false
 	if v := staleWindowViews(acct, now, 2)[1]; v.note != "45m ago" || v.act || v.approx {
 		t.Fatalf("plain stale view = %+v", v)
-	}
-}
-
-func TestRateLimitedRowShowsLastReading(t *testing.T) {
-	now := fixedNow()
-	acct := oldReadingAccount(now, true, false)
-	acct.Usage.Error = ptrStr("rate limited")
-	acct.Usage.RetryAfterSeconds = ptrInt(60)
-	state := rowState(acct, "claude", true, false, now)
-	th := newTheme(true)
-	row := renderWideAccountRow(acct, state, computeWideColumns(99, 2), th.rowNormal, newGlyphs(true, true), true, "", 0, now)
-	if !strings.Contains(row, "90%") || !strings.Contains(row, "24h ago") || strings.Contains(row, "cooling down") {
-		t.Errorf("rate-limited row should show the last reading: %q", row)
-	}
-	acct.Usage.Windows = nil
-	if got := rowState(acct, "claude", true, false, now); got != stateRateLimited {
-		t.Errorf("without a reading, state = %v, want rate limited", got)
 	}
 }
 

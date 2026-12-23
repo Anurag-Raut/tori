@@ -150,9 +150,9 @@ func renderWideWindowArea(
 		return rs.bad.Render(fitCell(msg, areaW, false))
 
 	case stateRateLimited:
-		waitText := " cooling down"
+		waitText := " rate limited"
 		if acct.Usage != nil && acct.Usage.RetryAfterSeconds != nil && *acct.Usage.RetryAfterSeconds > 0 {
-			waitText = fmt.Sprintf(" cooling down %s retry in %s", g.sep, formatWait(*acct.Usage.RetryAfterSeconds))
+			waitText = fmt.Sprintf(" rate limited %s retry in %s", g.sep, formatWait(*acct.Usage.RetryAfterSeconds))
 		}
 		iconW := lipgloss.Width(g.wait)
 		return rs.warn.Render(g.wait) + rs.dim.Render(fitCell(waitText, max(0, areaW-iconW), false))
@@ -550,9 +550,9 @@ func renderNarrowExpanded(
 			))
 		}
 	case stateRateLimited:
-		msg := " cooling down"
+		msg := " rate limited"
 		if acct.Usage != nil && acct.Usage.RetryAfterSeconds != nil && *acct.Usage.RetryAfterSeconds > 0 {
-			msg = fmt.Sprintf(" cooling down %s retry in %s", g.sep, formatWait(*acct.Usage.RetryAfterSeconds))
+			msg = fmt.Sprintf(" rate limited %s retry in %s", g.sep, formatWait(*acct.Usage.RetryAfterSeconds))
 		}
 		iconW := lipgloss.Width(g.wait)
 		lines = append(lines, lipgloss.JoinHorizontal(lipgloss.Top,

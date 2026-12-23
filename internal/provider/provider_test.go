@@ -527,9 +527,48 @@ func TestUsageManualRefreshCooldown(t *testing.T) {
 	}
 }
 
+// A newer T3 timestamp must not hide stale usage or reset a provider cooldown.
+func TestClaudeT3Usage(t *testing.T) {
+	env, _ := newTestEnv(t, nil)
+	slot := store.Slot{Meta: store.Meta{Email: "alice@example.com"}}
+	now := env.now()
+	path := filepath.Join(env.Home, ".t3", "caches", "claudeAgent.json")
+	data := map[string]any{
+		"auth": map[string]string{"status": "authenticated", "email": slot.Meta.Email},
+		"usageLimits": map[string]any{
+			"checkedAt": now,
+			"windows": []map[string]any{
+				{"id": "five_hour", "usedPercent": 45, "resetsAt": now.Add(time.Hour)},
+				{"id": "seven_day", "usedPercent": 20, "resetsAt": now.Add(24 * time.Hour)},
+			},
+		},
+	}
+	if err := store.WriteJSONAtomic(path, data, 0o600, false); err != nil {
+		t.Fatal(err)
+	}
+	c := &Claude{}
+	cache := UsageCache{CooldownUntil: float64(now.Unix() + 600), LastError: "rate limited", FailCount: 1}
+	got := c.Preload(env, slot, cache)
+	if len(got.Windows) != 2 || got.Windows[0].Pct != 45 || got.CooldownUntil != cache.CooldownUntil || got.FailCount != 1 {
+		t.Fatalf("unexpected T3 reading: %+v", got)
+	}
+	got.FetchedAt -= 1200
+	if c.Preload(env, slot, got).FetchedAt != got.FetchedAt {
+		t.Fatal("unchanged usage must keep its original time")
+	}
+	got.Windows[0].Pct = 100
+	if c.Preload(env, slot, got).Windows[0].Pct != 100 {
+		t.Fatal("T3 must not undo exhaustion before reset")
+	}
+	slot.Meta.Email = "other@example.com"
+	if c.Preload(env, slot, cache).FetchedAt != 0 {
+		t.Fatal("accepted another account's usage")
+	}
+}
+
 func TestUsageRateLimitBackoffAndRetryAfter(t *testing.T) {
 	var calls atomic.Int32
-	var mode atomic.Int32 // 0=200(40%), 1=429(Retry-After:120), 2=429(no header), 3=200(55%)
+	var mode atomic.Int32 // 0=200(40%), 1=429(Retry-After:420), 2=429(no header), 3=200(55%)
 	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		calls.Add(1)
 		switch mode.Load() {
@@ -541,7 +580,7 @@ func TestUsageRateLimitBackoffAndRetryAfter(t *testing.T) {
 			}), nil
 		case 1:
 			resp := jsonResponse(429, map[string]any{"error": "rate_limited"})
-			resp.Header.Set("Retry-After", "120")
+			resp.Header.Set("Retry-After", "420")
 			return resp, nil
 		case 2:
 			return jsonResponse(429, map[string]any{"error": "rate_limited"}), nil
@@ -564,45 +603,50 @@ func TestUsageRateLimitBackoffAndRetryAfter(t *testing.T) {
 		t.Fatalf("expected initial 40%% window, got %+v", info)
 	}
 
-	// Expire cache and return HTTP 429 with Retry-After: 120.
-	now = now.Add(config.UsageTTL + 10*time.Second)
+	// Expire cache and return HTTP 429 with Retry-After: 420.
+	now = now.Add(config.UsageTTLFor("codex") + 10*time.Second)
 	mode.Store(1)
 	info = UsageForSlot(env, x, slot, true, nil, true, false)
 	if info == nil || !info.Throttled || len(info.Windows) != 1 || info.Windows[0].Pct != 40.0 {
 		t.Fatalf("expected cached 40%% window preserved on 429, got %+v", info)
 	}
-	if info.RetryAfterSeconds == nil || *info.RetryAfterSeconds != 120 {
-		t.Fatalf("expected RetryAfterSeconds=120 from Retry-After header, got %+v", info.RetryAfterSeconds)
+	if info.RetryAfterSeconds == nil || *info.RetryAfterSeconds != 420 {
+		t.Fatalf("expected RetryAfterSeconds=420 from Retry-After header, got %+v", info.RetryAfterSeconds)
 	}
 	if calls.Load() != 2 {
 		t.Fatalf("expected 2 total HTTP calls, got %d", calls.Load())
 	}
 
-	// Repeated force retries during the 120s cooldown must make ZERO HTTP calls.
+	// Repeated force retries during the 420s cooldown must make ZERO HTTP calls.
 	now = now.Add(30 * time.Second)
 	for i := 0; i < 3; i++ {
 		info = UsageForSlot(env, x, slot, true, nil, true, true)
-		if info == nil || !info.Throttled || info.RetryAfterSeconds == nil || *info.RetryAfterSeconds != 90 {
-			t.Fatalf("retry %d: expected throttled with 90s remaining, got %+v", i, info)
+		if info == nil || !info.Throttled || info.RetryAfterSeconds == nil || *info.RetryAfterSeconds != 390 {
+			t.Fatalf("retry %d: expected throttled with 390s remaining, got %+v", i, info)
 		}
 	}
 	if calls.Load() != 2 {
 		t.Fatalf("expected 0 HTTP calls during 429 cooldown, got %d total", calls.Load())
 	}
 
-	// Advance past 120s; second 429 (no Retry-After header) triggers 2x exponential backoff (120s).
-	now = now.Add(95 * time.Second)
+	// Advance past 420s; second 429 (no Retry-After header) triggers 2x exponential backoff (600s).
+	now = now.Add(395 * time.Second)
 	mode.Store(2)
 	info = UsageForSlot(env, x, slot, true, nil, true, true)
 	if calls.Load() != 3 {
 		t.Fatalf("expected 3rd HTTP call after cooldown elapsed, got %d", calls.Load())
 	}
-	if info == nil || !info.Throttled || info.RetryAfterSeconds == nil || *info.RetryAfterSeconds != 120 {
-		t.Fatalf("expected 2x exponential backoff (120s) on 2nd 429, got %+v", info)
+	if info == nil || !info.Throttled || info.RetryAfterSeconds == nil || *info.RetryAfterSeconds != 600 {
+		t.Fatalf("expected 2x exponential backoff (600s) on 2nd 429, got %+v", info)
 	}
 
 	// Advance past backoff; 200 clears FailCount and CooldownUntil.
-	now = now.Add(125 * time.Second)
+	now = now.Add(605 * time.Second)
+	// Until a new reading arrives, a cached load still reports the rate limit.
+	info = UsageForSlot(env, x, slot, true, nil, false, false)
+	if info == nil || info.Error == nil || *info.Error != "rate limited" {
+		t.Fatalf("expected rate limited after the wait ends, got %+v", info)
+	}
 	mode.Store(3)
 	info = UsageForSlot(env, x, slot, true, nil, true, true)
 	if calls.Load() != 4 || info == nil || info.Throttled || info.RetryAfterSeconds != nil || info.Windows[0].Pct != 55.0 {

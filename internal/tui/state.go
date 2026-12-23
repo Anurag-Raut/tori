@@ -125,10 +125,6 @@ func rowState(acct provider.AccountEntry, key string, metersOn, loading bool, no
 		case isAuthError(errText):
 			return stateLoginExpired
 		case strings.Contains(lower, "rate limited"):
-			if len(u.Windows) > 0 {
-				// Show the last reading and its age; Tori retries by itself.
-				return stateOutdated
-			}
 			return stateRateLimited
 		case strings.Contains(lower, "offline"):
 			return stateOffline
