@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"strings"
+	"time"
 
 	"github.com/Anurag-Raut/tori/internal/store"
 )
@@ -487,7 +489,66 @@ func (c *Claude) UsageCtx(env *Env) any {
 	return oauth
 }
 
-func (c *Claude) Preload(_ *Env, _ store.Slot, cache UsageCache) UsageCache {
+// Preload reuses a recent T3 reading for the same Claude account. T3 can
+// update checkedAt without refreshing usage, so require a change in the windows.
+func (c *Claude) Preload(env *Env, slot store.Slot, cache UsageCache) UsageCache {
+	if env.RootOverridden || env.Home == "" || slot.Meta.Email == "" {
+		return cache
+	}
+	data := store.ReadJSONMap(filepath.Join(env.Home, ".t3", "caches", "claudeAgent.json"))
+	auth := getMap(data, "auth")
+	if getString(auth, "status") != "authenticated" || !strings.EqualFold(getString(auth, "email"), slot.Meta.Email) {
+		return cache
+	}
+	usage := getMap(data, "usageLimits")
+	checked, err := time.Parse(time.RFC3339Nano, getString(usage, "checkedAt"))
+	now := env.now()
+	if err != nil || checked.After(now) || now.Sub(checked) >= 5*time.Minute {
+		return cache
+	}
+	stamp := float64(checked.UnixNano()) / 1e9
+	if stamp <= cache.FetchedAt {
+		return cache
+	}
+
+	var wins [2]Window
+	raw, _ := usage["windows"].([]any)
+	for _, item := range raw {
+		w, _ := item.(map[string]any)
+		pct, ok := w["usedPercent"].(float64)
+		reset, err := time.Parse(time.RFC3339Nano, getString(w, "resetsAt"))
+		if !ok || pct < 0 || pct > 100 || err != nil || !reset.After(now) {
+			continue
+		}
+		switch getString(w, "id") {
+		case "five_hour":
+			wins[0] = Window{Label: "5h", Pct: pct, ResetsAt: w["resetsAt"]}
+		case "seven_day":
+			wins[1] = Window{Label: "7d", Pct: pct, ResetsAt: w["resetsAt"]}
+		}
+	}
+	if wins[0].Label == "" || wins[1].Label == "" {
+		return cache
+	}
+	changed := cache.FetchedAt == 0
+	for _, old := range WindowsOf(cache) {
+		for _, w := range wins {
+			if old.Label != w.Label {
+				continue
+			}
+			previous, _ := ResetEpoch(old.ResetsAt)
+			if previous > float64(now.Unix()) && w.Pct < old.Pct {
+				return cache
+			}
+			if w.Pct != old.Pct || previous <= float64(now.Unix()) {
+				changed = true
+			}
+		}
+	}
+	if changed {
+		cache.Windows = wins[:]
+		cache.FetchedAt = stamp
+	}
 	return cache
 }
 

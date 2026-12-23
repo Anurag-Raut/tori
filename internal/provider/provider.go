@@ -692,12 +692,20 @@ func expBackoff(base, maxDur time.Duration, failCount int) time.Duration {
 	return dur
 }
 
-func usageErrorBackoff(err error, failCount int) time.Duration {
+// usageErrorBackoff sets the retry delay and honors longer waits requested by the provider.
+func usageErrorBackoff(key string, err error, failCount int) time.Duration {
 	var he *HTTPError
 	if errors.As(err, &he) {
 		switch he.StatusCode {
 		case 429:
-			dur := expBackoff(config.UsageRateLimitBase, config.UsageRateLimitMax, failCount)
+			base, limit := config.UsageTTLFor(key), time.Hour
+			switch key {
+			case "claude":
+				base = 30 * time.Minute
+			case "codex":
+				limit = 30 * time.Minute
+			}
+			dur := expBackoff(base, limit, failCount)
 			if he.RetryAfter > dur {
 				dur = he.RetryAfter
 			}
@@ -727,25 +735,14 @@ func parseRetryAfter(val string, now time.Time) time.Duration {
 	if val == "" {
 		return 0
 	}
-	if secs, err := strconv.Atoi(val); err == nil {
-		if secs <= 0 {
+	if secs, err := strconv.ParseUint(val, 10, 64); err == nil {
+		if secs > uint64(math.MaxInt64/int64(time.Second)) {
 			return 0
 		}
-		dur := time.Duration(secs) * time.Second
-		if dur > config.UsageRetryAfterCap {
-			return config.UsageRetryAfterCap
-		}
-		return dur
+		return time.Duration(secs) * time.Second
 	}
-	if t, err := http.ParseTime(val); err == nil {
-		dur := t.Sub(now)
-		if dur <= 0 {
-			return 0
-		}
-		if dur > config.UsageRetryAfterCap {
-			return config.UsageRetryAfterCap
-		}
-		return dur
+	if t, err := http.ParseTime(val); err == nil && t.After(now) {
+		return t.Sub(now)
 	}
 	return 0
 }
@@ -769,10 +766,10 @@ func UsageForSlot(env *Env, p Provider, slot store.Slot, active bool, ctx any, n
 	}
 	cache = p.Preload(env, slot, cache)
 	if cache.FetchedAt > prevFetched {
-		// Preload supplied fresher local data; clear any stale failure backoff.
-		cache.CooldownUntil = 0
-		cache.LastError = ""
-		cache.FailCount = 0
+		// Local readings do not cancel a provider's cooldown.
+		if err := store.WriteJSONAtomic(usagePath, cache, 0o600, false); err != nil {
+			env.warn("Could not save usage cache: " + err.Error())
+		}
 	}
 
 	var errText string
@@ -822,7 +819,7 @@ func UsageForSlot(env *Env, p Provider, slot store.Slot, active bool, ctx any, n
 			}
 			errText = rawErr
 			failCount := cache.FailCount + 1
-			dur := usageErrorBackoff(err, failCount)
+			dur := usageErrorBackoff(p.Key(), err, failCount)
 			cache.FailCount = failCount
 			cache.LastError = rawErr
 			cache.CooldownUntil = now + dur.Seconds()
@@ -832,7 +829,7 @@ func UsageForSlot(env *Env, p Provider, slot store.Slot, active bool, ctx any, n
 		}
 	}
 
-	if cache.LastError == "rate limited" {
+	if cache.LastError == "rate limited" && !fresh {
 		// The wait is over but no new reading exists yet; don't present the old one as current.
 		errText = cache.LastError
 	}

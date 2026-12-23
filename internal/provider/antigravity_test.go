@@ -707,13 +707,13 @@ func TestAntigravityQuotaOnlyForAccountSignedInToAgy(t *testing.T) {
 		}
 		return n
 	}
-	f.clock = f.clock.Add(4 * time.Minute)
+	f.clock = f.clock.Add(9 * time.Minute)
 	if _, _, err := Entries(f.env, g, true, false); err != nil || usageRuns() != 1 {
-		t.Fatalf("read again within 5 minutes: ran=%d err=%v", usageRuns(), err)
+		t.Fatalf("read again within 10 minutes: ran=%d err=%v", usageRuns(), err)
 	}
 	f.clock = f.clock.Add(2 * time.Minute)
 	if _, _, err := Entries(f.env, g, true, false); err != nil || usageRuns() != 2 {
-		t.Fatalf("not read again after 5 minutes: ran=%d err=%v", usageRuns(), err)
+		t.Fatalf("not read again after 10 minutes: ran=%d err=%v", usageRuns(), err)
 	}
 
 	if _, err := Switch(f.env, g, "personal"); err != nil {

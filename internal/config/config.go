@@ -10,12 +10,6 @@ import (
 )
 
 const (
-	// UsageTTL is the cache lifetime before a usage reading is fetched automatically.
-	UsageTTL = 180 * time.Second
-
-	// AntigravityUsageTTL is longer: each Antigravity reading runs agy itself.
-	AntigravityUsageTTL = 5 * time.Minute
-
 	// SwitchToCheckAge is how old a reading may get before an account that
 	// only a switch can read (Antigravity not signed in to agy) says so.
 	SwitchToCheckAge = 30 * time.Minute
@@ -23,13 +17,6 @@ const (
 	// UsageMinRefresh is the minimum interval between manual refreshes (--refresh / r)
 	// for a slot that was just fetched, preventing rapid retries from hammering APIs.
 	UsageMinRefresh = 30 * time.Second
-
-	// UsageRateLimitBase and UsageRateLimitMax define exponential backoff on HTTP 429.
-	UsageRateLimitBase = 60 * time.Second
-	UsageRateLimitMax  = 15 * time.Minute
-
-	// UsageRetryAfterCap bounds any server-provided Retry-After header.
-	UsageRetryAfterCap = 60 * time.Minute
 
 	// UsageErrorBase and UsageErrorMax define exponential backoff on transient errors
 	// (5xx or network/offline failures).
@@ -45,10 +32,14 @@ const (
 
 // UsageTTLFor is the automatic refresh interval for a tool's meters.
 func UsageTTLFor(key string) time.Duration {
-	if key == "antigravity" {
-		return AntigravityUsageTTL
+	switch key {
+	case "claude":
+		return 15 * time.Minute
+	case "antigravity":
+		return 10 * time.Minute
+	default: // Codex
+		return 5 * time.Minute
 	}
-	return UsageTTL
 }
 
 // ToolKeys lists the canonical provider keys in display order.

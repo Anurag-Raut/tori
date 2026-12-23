@@ -79,8 +79,10 @@ func TestAntigravityUsageOnByDefault(t *testing.T) {
 }
 
 func TestUsageTTLFor(t *testing.T) {
-	if UsageTTLFor("antigravity") != 5*time.Minute || UsageTTLFor("claude") != UsageTTL {
-		t.Fatalf("ttl antigravity=%v claude=%v", UsageTTLFor("antigravity"), UsageTTLFor("claude"))
+	for key, minutes := range map[string]time.Duration{"claude": 15, "codex": 5, "antigravity": 10} {
+		if got := UsageTTLFor(key); got != minutes*time.Minute {
+			t.Errorf("%s refresh interval = %v", key, got)
+		}
 	}
 }
 

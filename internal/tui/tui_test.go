@@ -693,7 +693,7 @@ func TestGoldenAllStates(t *testing.T) {
 			Number: 1, Email: "alex.chen.86@example.com", Alias: ptrStr("Personal"),
 			Plan: &provider.PlanInfo{Label: "Pro"},
 			Usage: &provider.UsageInfo{
-				FetchedAt: ptrFloat(old),
+				FetchedAt: ptrFloat(float64(now.Add(-32 * time.Minute).Unix())),
 				Windows: []provider.Window{
 					{Label: "5h", Pct: 0},
 					{Label: "7d", Pct: 22},
